@@ -1,46 +1,78 @@
-# Blood compression
+# Blood compression 1.0.0
 
-Native Blood raw LZ4 block compression and decompression with caller-owned
-buffers, plus IEEE CRC-32. No external dependencies or FFI are required.
+Native Blood LZ4 block and frame compression on Linux x86-64. The production
+package has no external native dependencies. The release compiler is Blood
+0.0.25 with its matching standard library.
 
-Use `lz4_bound` to size the destination. The encoder returns the number of
-bytes written or None when the destination is too small. The decoder requires
-the caller to supply a bounded output buffer and returns the decoded length.
-Raw blocks do not contain their original size, checksum or framing. Store
-those separately when needed and check the decoded length and CRC before use.
-Partial destination contents must be discarded after failure.
+## Streaming
 
-The encoder uses a greedy 4096-entry hash table. The decoder accepts standard
-LZ4 block sequences, including overlapping matches. It rejects truncated
-lengths, invalid offsets and output overflow. CRC-32 detects accidental
-corruption and is not an authentication mechanism.
+Import `blood_compression` from [packages/compression](packages/compression/).
+Create an `Encoder` with `Encoder.new()` or a `Decoder` with
+`Decoder.new(max_total_output_bytes)`. Call `step(input, mut output, finish)`
+repeatedly. Advance the input by `Progress.consumed` and retain the first
+`Progress.produced` output bytes. Input status requests more input, Output
+requests space, and Done indicates completion. Provide all remaining input
+with finish set to true at the end. Keep passing finish while draining.
+A zero-sized output can require another call with available space.
 
-## LZ4 frames
+The encoder uses independent 64 KiB blocks with a content checksum.
+The decoder accepts independent and linked blocks up to 64 KiB, optional
+block and content checksums, optional content size, concatenated frames and
+skippable frames. Larger blocks and dictionary IDs are unsupported. The output
+budget covers every frame in the stream. Discard output from a frame if its
+checksum fails. Errors distinguish incomplete input, output space, unsupported
+features, checksum failure, malformed data, limits and use after completion.
+State owns fixed-size working arrays. Allocate one state per stream and avoid
+copying it unnecessarily.
 
-`frame_compress` writes standard independent-block LZ4 frames with a content
-checksum. Supply a scratch buffer of at least 65809 bytes and a destination
-large enough for the frame. Incompressible blocks are stored uncompressed.
-`frame_decompress` verifies the header checksum, optional block and content
-checksums and optional declared content size. Its output is bounded by the
-destination. Linked blocks, dictionaries, skippable and concatenated frames
-are rejected. XXH32 is available separately as `xxhash32`.
+`frame_bound` estimates the maximum encoder output for a complete input.
+`stream_scratch` reports encoder scratch capacity. The one-shot
+`decode_frame` accepts a stream and a total output limit. The earlier
+`lz4_compress`, `lz4_decompress`, `lz4_bound`, `frame_compress` and
+`frame_decompress` functions remain available. Their optional results
+can leave partial output on failure. CRC-32 and XXH32 detect corruption and
+provide no authentication.
 
-Import [`blood_compression`](packages/compression/). The [example](examples/compression/) includes the package dependency and a runnable self-check.
+## Build and verification
 
-## Build on Linux x86-64
-
-Use Blood 0.0.25 with its bundled standard library, Clang 21, GNU Make
-and coreutils. Set `BLOOD` and `BLOOD_CC` if they are outside PATH.
-`make verify` checks the workspace, runs the native tests at one thread,
-repeats them optimized at four threads with underflow guards and runs
-the release example. The example exits silently on success.
+Use Blood 0.0.25, Clang 21, GNU Make and coreutils.
 
 ```sh
 make verify
-.work/compression_demo
+make benchmark
+make interop
 ```
 
-For a separate static build, set `RUNTIME` to a local blood-runtime 1.15.0
-checkout and run `make static` with GNU binutils installed. The default
-path is `../blood-runtime`. The target links the example with the native
-Blood Linux host and checks the executable for dynamic dependencies.
+`make verify` runs native tests at one and four scheduler threads, including
+an optimized underflow-guarded build. `make benchmark` processes a repeated
+4 MiB logical input with fixed working buffers and reports elapsed time and
+wire size. Results depend on the host and input distribution.
+`make interop` builds a disposable consumer and exchanges frames with
+system liblz4 through Python ctypes in both directions. It requires Python
+and liblz4 for testing only. Set `BLOOD` and `BLOOD_CC` if needed.
+
+For a static demo, set `RUNTIME` to a local blood-runtime checkout and run
+`make static` with GNU binutils installed. The target verifies the absence
+of dynamic loader and shared-library dependencies.
+
+The streaming profile follows the [LZ4 frame specification](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md).
+Additional malformed-input and boundary cases are in the native tests.
+
+## Streaming files
+
+Build the blocking file and pipe example with `make pipe`. The decoder
+limits the total decoded output to 1 GiB. Keep partial output in a temporary
+file and publish it only after a successful exit.
+
+```sh
+.work/compression_pipe --encode < recording.pcap > recording.lz4
+.work/compression_pipe --decode < recording.lz4 > restored.tmp
+cmp recording.pcap restored.tmp
+```
+
+## Release checks
+
+Run `make qualify` to build and check the 1.0.0 artifacts. See the
+[compatibility and validation notes](docs/validation.md) for migration,
+optional test dependencies and known limits. The
+[core API snapshot](docs/api-1.0.txt) records the package grants and declarations.

@@ -1,0 +1,139 @@
+namespace blood_compression
+
+test "streaming empty frame and bounded sizes" {
+ assert frame_bound(0) is .Some(15)
+ assert frame_bound(0xffffffffffffffff).is_none()
+ let enc = Encoder.new()
+ let wire = [0u8;32]
+ let p = enc.step([],mut wire,true)?
+ assert p.status is .Done && p.produced == 15
+ let dec = Decoder.new(0)
+ let out = [0u8;1]
+ let q = dec.step(wire[0..p.produced],mut out,true)?
+ assert q.status is .Done && q.produced == 0
+}
+
+test "incremental encoding and decoding with tiny buffers" {
+ let input = [65u8;257]
+ let enc = Encoder.new()
+ let wire = [0u8;300]
+ let written = 0u64
+ let read = 0u64
+ loop {
+  let stop = std.num.min(input.len(),read+7)
+  let p = enc.step(input[read..stop],mut wire[written..written+1],stop == input.len())?
+  read += p.consumed; written += p.produced
+  if p.status is .Done { break }
+  assert written < wire.len()
+ }
+ let dec = Decoder.new(257)
+ let out = [0u8;257]
+ let pos = 0u64
+ let count = 0u64
+ loop {
+  let stop = std.num.min(written,pos+1)
+  let p = dec.step(wire[pos..stop],mut out[count..std.num.min(count+3,257)],stop == written)?
+  pos += p.consumed; count += p.produced
+  if p.status is .Done { break }
+ }
+ assert count == 257 && std.bytes.eq(input,out)
+}
+
+test "concatenated frames skippable data and corruption" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abc",mut wire,true)?
+ let both = [0u8;300]
+ for i in 0..p.produced { both[i] = wire[i] }
+ let pos = p.produced
+ write_word(mut both,pos,0x184d2a50u32)
+ write_word(mut both,pos+4,2)
+ both[pos+8] = 1; both[pos+9] = 2
+ for i in 0..p.produced { both[pos+10+i] = wire[i] }
+ let out = [0u8;6]
+ let n = decode_frame(both[0..pos+10+p.produced],mut out,6)?
+ assert n == 6 && std.bytes.eq(out,b"abcabc")
+ both[pos+10+p.produced-1] ^= 1
+ assert (try decode_frame(both[0..pos+10+p.produced],mut out,6)) is .Err(.Checksum)
+ assert (try decode_frame(wire[0..p.produced-1],mut out,6)) is .Err(.Incomplete)
+ assert (try decode_frame(wire[0..p.produced],mut out,2)) is .Err(.Limit)
+}
+
+test "linked blocks use prior block history" {
+ let out = [0u8;16]
+ out[0] = 97; out[1] = 98; out[2] = 99
+ let .Some(n) = decode_linked([0u8,3,0,0x50,1,2,3,4,5],mut out,3) else { assert false; return }
+ assert n == 9
+ assert out[3] == 97 && out[4] == 98 && out[5] == 99
+}
+
+test "truncated headers and unsupported dictionary fail explicitly" {
+ let out = [0u8;64]
+ assert (try decode_frame([4u8,34],mut out,64)) is .Err(.Incomplete)
+ let wire = [0x04u8,0x22,0x4d,0x18,0x61,0x40,0]
+ assert (try decode_frame(wire,mut out,64)) is .Err(.Unsupported)
+}
+
+test "linked frame crosses block boundaries and resets between frames" {
+ let wire = [0u8;64]
+ write_word(mut wire,0,0x184d2204u32)
+ wire[4] = 0x40; wire[5] = 0x40
+ wire[6] = ((xxhash32(wire[4..6]) >> 8) & 255).to_u8()
+ write_word(mut wire,7,0x80000003u32)
+ wire[11] = 97; wire[12] = 98; wire[13] = 99
+ write_word(mut wire,14,9)
+ wire[18] = 0; wire[19] = 3; wire[20] = 0
+ wire[21] = 0x50; wire[22] = 1; wire[23] = 2
+ wire[24] = 3; wire[25] = 4; wire[26] = 5
+ write_word(mut wire,27,0)
+ let out = [0u8;12]
+ assert decode_frame(wire[0..31],mut out,12)? == 12
+ assert out[0..7] == [97u8,98,99,97,98,99,97]
+ assert out[7..12] == [1u8,2,3,4,5]
+ // A new frame cannot reference a previous frame's history.
+ write_word(mut wire,31,0x184d2204u32)
+ wire[35] = 0x40; wire[36] = 0x40
+ wire[37] = wire[6]
+ write_word(mut wire,38,9)
+ wire[42] = 0; wire[43] = 3; wire[44] = 0
+ wire[45] = 0x50; wire[46] = 1; wire[47] = 2
+ wire[48] = 3; wire[49] = 4; wire[50] = 5
+ write_word(mut wire,51,0)
+ let larger = [0u8;32]
+ assert (try decode_frame(wire[0..55],mut larger,32)) is .Err(.Malformed)
+}
+
+test "every prefix of a checked frame is incomplete" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"small frame",mut wire,true)?
+ for n in 0..p.produced {
+  let out = [0u8;32]
+  assert (try decode_frame(wire[0..n],mut out,32)) is .Err(.Incomplete)
+ }
+}
+
+test "streaming decoder handles fragmented concatenation and skips without output" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"hello",mut wire,true)?
+ let all = [0u8;300]
+ for i in 0..p.produced { all[i] = wire[i] }
+ write_word(mut all,p.produced,0x184d2a5fu32)
+ write_word(mut all,p.produced+4,3)
+ all[p.produced+8] = 7; all[p.produced+9] = 8; all[p.produced+10] = 9
+ for i in 0..p.produced { all[p.produced+11+i] = wire[i] }
+ let length = 2*p.produced+11
+ let d = Decoder.new(10)
+ let out = [0u8;10]
+ let used = 0u64
+ let written = 0u64
+ loop {
+  let end = std.num.min(length,used+2)
+  let bound = std.num.min(10,written+2)
+  let q = d.step(all[used..end],mut out[written..bound],end == length)?
+  used += q.consumed; written += q.produced
+  if q.status is .Done { break }
+ }
+ assert used == length && written == 10 && std.bytes.eq(out,b"hellohello")
+}

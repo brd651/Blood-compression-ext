@@ -1,0 +1,58 @@
+namespace compression_pipe
+
+// A blocking recording filter for ordinary files or pipes. Keep the output
+// provisional until the process exits successfully and all checksums pass.
+extern service Linux {
+ fn read(fd: i32, @ptr mut data: [u8], n: u64) -> i64 = "read"
+ fn write(fd: i32, @ptr data: [u8], n: u64) -> i64 = "write"
+ fn errno() -> u64 = "__errno_location"
+}
+priv fn interrupted() -> bool needs { Linux, std.Unsafe } {
+ std.ffi.Ptr.from_raw<i32>(Linux.errno()).read() == 4
+}
+priv fn emit(data: [u8]) -> bool needs { Linux, std.Unsafe } {
+ let pos = 0u64
+ while pos < data.len() {
+  let n = Linux.write(1,data[pos..data.len()],data.len()-pos)
+  if n < 0 && interrupted() { continue }
+  if n <= 0 { return false }
+  pos += n.to_u64()
+ }
+ true
+}
+priv fn pump(decode: bool) -> u8 needs { Linux, std.Unsafe } {
+ let input = [0u8;16384]
+ let output = [0u8;8192]
+ let encoder = blood_compression.Encoder.new()
+ let decoder = blood_compression.Decoder.new(1073741824)
+ loop {
+  let n = Linux.read(0,mut input,16384)
+  if n < 0 && interrupted() { continue }
+  if n < 0 { return 3 }
+  let size = n.to_u64()
+  let pos = 0u64
+  loop {
+   let next = if decode {
+    try decoder.step(input[pos..size],mut output,size == 0)
+   } else {
+    try encoder.step(input[pos..size],mut output,size == 0)
+   }
+   let .Ok(p) = next else { return 4 }
+   if !emit(output[0..p.produced]) { return 5 }
+   pos += p.consumed
+   if p.status is .Done { return if size == 0 { 0 } else { 6 } }
+   if p.status is .Input && pos == size && size != 0 { break }
+   if p.consumed == 0 && p.produced == 0 { return 7 }
+  }
+ }
+ 8
+}
+pub fn main() -> u8 {
+ provide { Linux, std.Unsafe, std.os.Libc, std.sys.Env.Snapshot } {
+  let args = std.os.args()
+  if args.len() != 1 { return 2 }
+  if args[0] == "--encode" { return pump(false) }
+  if args[0] == "--decode" { return pump(true) }
+  2
+ }
+}

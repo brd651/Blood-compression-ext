@@ -32,3 +32,32 @@ static: check
 	readelf -lWd .work/static/$(DEMO) > .work/static/elf.txt
 	! grep -E 'INTERP|NEEDED' .work/static/elf.txt
 	cd .work/static && timeout 90 ./$(DEMO)
+
+.PHONY: interop benchmark
+interop: pipe
+	BLOOD="$(BLOOD)" python3 tests/interop.py
+
+benchmark: check
+	mkdir -p .work
+	$(BLOOD) build compression_bench.main --release -o .work/compression_bench
+	timeout 120 .work/compression_bench
+
+.PHONY: api package
+api: check
+	python3 tools/release.py
+
+package:
+	$(MAKE) api
+	$(MAKE) verify
+	$(MAKE) static
+	python3 tools/release.py --bundle "$(RUNTIME)"
+
+.PHONY: pipe
+pipe: check
+	mkdir -p .work
+	$(BLOOD) build compression_pipe.main --release -o .work/compression_pipe
+
+.PHONY: qualify
+qualify:
+	$(MAKE) package
+	$(MAKE) interop benchmark
