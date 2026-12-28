@@ -1,0 +1,101 @@
+namespace blood_recording_index
+
+// Bounded example sidecar. The owner must bind the index to the recording
+// identity and publish it only after the recording has completed successfully.
+@derive(Copy)
+pub struct FrameEntry {
+ pub logical_offset: u64, pub compressed_offset: u64,
+ pub compressed_length: u64, pub decoded_length: u64
+}
+pub struct Index {
+ priv entries: [FrameEntry;16], priv count: u64, priv logical: u64,
+ priv compressed: u64, priv identity: u64
+}
+pub enum IndexError { Bounds, Identity, Capacity, Invalid }
+// Wire format BRI1, identity u64, count u64, then pairs of compressed
+// and decoded lengths u64, followed by a CRC-32 over all preceding bytes.
+pub fn Index.encoded_size(index: Index) -> u64 { 24 + 16*index.count }
+priv fn put64(mut bytes: [u8], at: u64, n: u64) {
+ for i in 0..8 { bytes[at+i] = ((n >> (8*i)) & 255).to_u8() }
+}
+priv fn get64(bytes: [u8], at: u64) -> u64 {
+ let n = 0u64
+ for i in 0..8 { n |= bytes[at+i].to_u64() << (8*i) }
+ n
+}
+pub fn Index.encode(index: Index, mut output: [u8]) -> u64 fails { IndexError } {
+ let size = index.encoded_size()
+ if output.len() < size { fail IndexError.Bounds }
+ output[0] = 66; output[1] = 82; output[2] = 73; output[3] = 49
+ put64(mut output,4,index.identity)
+ put64(mut output,12,index.count)
+ for i in 0..index.count {
+  put64(mut output,20+16*i,index.entries[i].compressed_length)
+  put64(mut output,28+16*i,index.entries[i].decoded_length)
+ }
+ let crc = blood_compression.crc32(output[0..size-4]).to_u64()
+ for i in 0..4 { output[size-4+i] = ((crc >> (8*i)) & 255).to_u8() }
+ size
+}
+pub fn Index.decode(bytes: [u8], identity: u64, recording_length: u64) -> Index fails { IndexError } {
+ if bytes.len() < 24 { fail IndexError.Invalid }
+ if bytes[0] != 66 || bytes[1] != 82 || bytes[2] != 73 || bytes[3] != 49 { fail IndexError.Invalid }
+ let count = get64(bytes,12)
+ if count > 16 || bytes.len() != 24+16*count { fail IndexError.Invalid }
+ let size = bytes.len()
+ let crc = 0u64
+ for i in 0..4 { crc |= bytes[size-4+i].to_u64() << (8*i) }
+ if blood_compression.crc32(bytes[0..size-4]).to_u64() != crc { fail IndexError.Invalid }
+ if get64(bytes,4) != identity { fail IndexError.Identity }
+ let index = Index.new(identity)
+ for i in 0..count {
+  let compressed = get64(bytes,20+16*i)
+  let decoded = get64(bytes,28+16*i)
+  if !index.append(compressed,decoded) { fail IndexError.Invalid }
+ }
+ if index.compressed != recording_length { fail IndexError.Invalid }
+ index
+}
+pub fn Index.new(identity: u64) -> Index {
+ Index { entries: [FrameEntry { logical_offset: 0, compressed_offset: 0,
+ compressed_length: 0, decoded_length: 0 };16], count: 0, logical: 0,
+ compressed: 0, identity }
+}
+pub fn Index.append(mut index: Index, compressed_length: u64, decoded_length: u64) -> bool {
+ if index.count == 16 || compressed_length == 0 ||
+  compressed_length > 0xffffffffffffffffu64-index.compressed ||
+  decoded_length > 0xffffffffffffffffu64-index.logical { return false }
+ index.entries[index.count] = FrameEntry { logical_offset: index.logical,
+ compressed_offset: index.compressed, compressed_length, decoded_length }
+ index.count += 1
+ index.logical += decoded_length
+ index.compressed += compressed_length
+ true
+}
+pub fn Index.find(index: Index, identity: u64, offset: u64) -> FrameEntry
+ fails { IndexError } {
+ if identity != index.identity { fail IndexError.Identity }
+ if offset >= index.logical { fail IndexError.Bounds }
+ for i in 0..index.count {
+  let entry = index.entries[i]
+  if offset >= entry.logical_offset && offset-entry.logical_offset < entry.decoded_length {
+   return entry
+  }
+ }
+ fail IndexError.Invalid
+}
+// Decode a complete independent frame into staging storage. Publish the
+// resulting bytes only after this function returns successfully.
+pub fn seek_segment(recording: [u8], index: Index, identity: u64, offset: u64,
+ mut staging: [u8], budget: u64) -> u64 fails { IndexError } {
+ let entry = index.find(identity,offset)?
+ if entry.compressed_offset > recording.len() ||
+  entry.compressed_length > recording.len()-entry.compressed_offset ||
+  entry.decoded_length > budget || entry.decoded_length > staging.len() {
+  fail IndexError.Bounds
+ }
+ let start = entry.compressed_offset
+ let n = blood_compression.decode_frame(recording[start..start+entry.compressed_length],mut staging,budget) catch { _ => fail IndexError.Invalid }
+ if n != entry.decoded_length { fail IndexError.Invalid }
+ n
+}

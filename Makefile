@@ -60,4 +60,24 @@ pipe: check
 .PHONY: qualify
 qualify:
 	$(MAKE) package
-	$(MAKE) interop benchmark
+	$(MAKE) interop benchmark indexed capture-bench restore-check
+
+.PHONY: indexed staged-restore
+indexed: check
+	mkdir -p .work
+	$(BLOOD) build indexed_recording.main --release -o .work/indexed_recording
+	timeout 90 .work/indexed_recording
+
+staged-restore: check
+	mkdir -p .work
+	$(BLOOD) build staged_restore.main --release -o .work/staged_restore
+
+.PHONY: capture-bench
+capture-bench: check
+	mkdir -p .work
+	$(BLOOD) build capture_bench.main --release -o .work/capture_bench
+	timeout 180 .work/capture_bench
+
+.PHONY: restore-check
+restore-check: pipe staged-restore
+	bash tests/staged_restore.sh

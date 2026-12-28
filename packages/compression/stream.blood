@@ -3,6 +3,10 @@ namespace blood_compression
 pub enum StreamError { Incomplete, Output, Unsupported, Checksum, Malformed, Limit, Finished }
 pub enum Status { Input, Output, Done }
 pub struct Progress { pub consumed: u64, pub produced: u64, pub status: Status }
+pub struct DecodeLimits {
+ pub max_output_bytes: u64, pub max_input_bytes: u64,
+ pub max_frames: u64, pub max_work_units: u64
+}
 
 /// Maximum block size supported by the streaming interface.
 pub const STREAM_BLOCK: u64 = 65536
@@ -144,17 +148,38 @@ pub struct Decoder {
  priv end: u64, priv history: u64, priv total: u64, priv limit: u64,
  priv flags: u8, priv tag: u32, priv hash: HashState, priv block_hash: HashState,
  priv declared: Option<u64>, priv frame_total: u64, priv skip: u64,
- priv seen: bool, priv done: bool
+ priv seen: bool, priv done: bool, priv input_total: u64,
+ priv input_limit: u64, priv frames: u64, priv frame_limit: u64,
+ priv work: u64, priv work_limit: u64
 }
 pub fn Decoder.new(limit: u64) -> Decoder {
  Decoder { packet: [0;65536], window: [0;131072], have: 0, need: 4,
  phase: 0, sent: 0, end: 0, history: 0, total: 0, limit, flags: 0, tag: 0,
  hash: HashState {}, block_hash: HashState {}, declared: .None, frame_total: 0,
- skip: 0, seen: false, done: false }
+ skip: 0, seen: false, done: false, input_total: 0, input_limit: 0xffffffffffffffffu64,
+ frames: 0, frame_limit: 0xffffffffffffffffu64, work: 0, work_limit: 0xffffffffffffffffu64 }
+}
+pub fn Decoder.with_limits(limits: DecodeLimits) -> Decoder {
+ let d = Decoder.new(limits.max_output_bytes)
+ d.input_limit = limits.max_input_bytes
+ d.frame_limit = limits.max_frames
+ d.work_limit = limits.max_work_units
+ d
 }
 // Phases 0 magic, 1 descriptor, 2 block size, 3 block, 4 block checksum,
 // 5 output, 6 content checksum, 7 skippable length, 8 skippable data.
 pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool) -> Progress
+ fails { StreamError } {
+ let remaining = d.input_limit - d.input_total
+ let offered = std.num.min(remaining,input.len())
+ let p = d.advance(input[0..offered],mut output,finish && offered == input.len())?
+ d.input_total += p.consumed
+ if p.status is .Input {
+  if p.consumed == offered && offered < input.len() { fail StreamError.Limit }
+ }
+ p
+}
+priv fn Decoder.advance(mut d: Decoder, input: [u8], mut output: [u8], finish: bool) -> Progress
  fails { StreamError } {
  if d.done {
   if input.len() != 0 { fail StreamError.Finished }
@@ -200,6 +225,8 @@ pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool)
   }
   if d.phase == 0 {
    let magic = word(d.packet,0)
+   if d.frames == d.frame_limit || d.work == d.work_limit { fail StreamError.Limit }
+   d.frames += 1; d.work += 1
    if (magic & 0xfffffff0u32) == 0x184d2a50u32 {
     d.phase = 7; d.have = 0; d.need = 4; continue
    }
@@ -238,6 +265,8 @@ pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool)
    }
    let size = (d.tag & 0x7fffffffu32).to_u64()
    if size == 0 || size > STREAM_BLOCK { fail StreamError.Malformed }
+   if d.work == d.work_limit { fail StreamError.Limit }
+   d.work += 1
    d.phase = 3; d.have = 0; d.need = size; continue
   }
   if d.phase == 3 {
@@ -279,7 +308,7 @@ pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool)
 }
 
 pub fn decode_frame(src: [u8], mut dst: [u8], limit: u64) -> u64 fails { StreamError } {
- let d = Decoder.new(std.num.min(limit,dst.len()))
+ let d = Decoder.new(limit)
  let p = d.step(src,mut dst,true)?
  if p.status is .Output { fail StreamError.Output }
  if !(p.status is .Done) { fail StreamError.Incomplete }

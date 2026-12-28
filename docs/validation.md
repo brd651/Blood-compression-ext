@@ -1,4 +1,17 @@
-# Blood-compression 1.0.0 compatibility and validation
+# Blood-compression compatibility and validation
+
+## 1.2.0
+
+Use `Decoder.with_limits` to bound input, output, frame count and work.
+The index adapter checks generation and length. The staged restore exercise
+rejects damaged recordings before publishing. For additional local checks,
+run `make pipe staged-restore`, then `python3 tests/saved.py example.pcap recording.brw`.
+It round-trips the original input, scales classic PCAP beyond scratch space,
+and verifies that checksum failure preserves the previous file.
+
+See [release checks](release.md) and the [current API snapshot](api-1.2.txt).
+
+## Historical 1.0.0 baseline
 
 The original raw block and independent frame helpers remain available.
 Migrate to `Encoder` and `Decoder` for a bounded stream. Preserve unconsumed
@@ -14,7 +27,7 @@ boundary and repeated cross-block data. It also rejects a truncated frame.
 Native tests cover bytewise fragmentation, every prefix of a short frame,
 checksum failure, bounded output and linked history reset.
 
-## Sample measurement
+### Historical sample measurement
 
 On a Ryzen 9 5900X under WSL2, one optimized encode and decode of 4 MiB
 of repeated bytes in 64 KiB chunks took 25.49 ms. The frame used 17,359
@@ -23,7 +36,7 @@ was about 157 MiB/s. GNU time recorded 2,484 KiB peak process RSS. Working
 arrays have fixed capacities. Allocator calls were not instrumented.
 Changing data distribution or host load changes these results.
 
-## Reproducing the release checks
+### Historical release checks
 
 Linux x86-64, Blood 0.0.25 and its bundled standard library, Clang 21,
 GNU Make, binutils, coreutils and Python 3 were used. Set `BLOOD` and

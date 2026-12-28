@@ -1,0 +1,6 @@
+Package {
+ name: "indexed_recording", version: "1.2.0", entry: "indexed_recording.main"
+ ffi: Ffi {}
+ deps: [Dep { name: "blood_compression", source: .Path { path: "../../packages/compression" } },
+ Dep { name: "blood_recording_index", source: .Path { path: "../../adapters/index" } }]
+}

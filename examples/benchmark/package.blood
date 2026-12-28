@@ -1,5 +1,5 @@
 Package {
- name: "compression_bench", version: "1.0.0", entry: "compression_bench.main",
+ name: "compression_bench", version: "1.2.0", entry: "compression_bench.main",
  caps: [.Stdio], ffi: Ffi {}
  deps: [Dep { name: "blood_compression", source: .Path { path: "../../packages/compression" } }]
 }

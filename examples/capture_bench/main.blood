@@ -1,0 +1,58 @@
+namespace capture_bench
+
+extern service Linux {
+ fn usage(n: i64, who: i64, @ptr mut data: [u8]) -> i64 = "syscall"
+}
+// Synthetic classic PCAP records with Ethernet/IPv4/UDP-shaped payloads.
+// Each batch has 240 records of 272 bytes. One stream spans 128 batches.
+priv fn fixture(mut bytes: [u8], varied: bool) {
+ for packet in 0..240 {
+  let pos = packet*272
+  bytes[pos] = (packet & 255).to_u8()
+  bytes[pos+4] = (packet & 255).to_u8()
+  bytes[pos+8] = 0
+  bytes[pos+9] = 1
+  bytes[pos+10] = 0
+  bytes[pos+11] = 0
+  bytes[pos+12] = 0
+  bytes[pos+13] = 1
+  bytes[pos+14] = 0
+  bytes[pos+15] = 0
+  for j in 0..256 {
+   bytes[pos+16+j] = if varied { ((packet*73+j*31+(j >> 2)) & 255).to_u8() }
+    else { ((packet & 7) + (j & 3)).to_u8() }
+  }
+  bytes[pos+28] = 8; bytes[pos+29] = 0
+  bytes[pos+30] = 0x45; bytes[pos+39] = 17
+ }
+}
+pub fn main() -> u8 {
+ provide { Linux, std.Unsafe, std.os.Libc } {
+  let input = [0u8;65280]
+  let wire = [0u8;66000]
+  let output = [0u8;65280]
+  let logical = 0u64
+  let compressed = 0u64
+  let start = std.perf.now_ns()
+  for batch in 0..128 {
+   fixture(mut input,(batch & 1) != 0)
+   let enc = blood_compression.Encoder.new()
+   let p = enc.step(input,mut wire,true) catch { _ => return 1 }
+   if !(p.status is .Done) || p.consumed != input.len() { return 2 }
+   let dec = blood_compression.Decoder.with_limits(blood_compression.DecodeLimits {
+    max_output_bytes: 65280, max_input_bytes: p.produced, max_frames: 1, max_work_units: 2 })
+   let q = dec.step(wire[0..p.produced],mut output,true) catch { _ => return 3 }
+   if !(q.status is .Done) || q.produced != input.len() || !std.bytes.eq(input,output) { return 4 }
+   logical += input.len(); compressed += p.produced
+  }
+  let elapsed = std.perf.now_ns()-start
+  // Linux x86-64 struct rusage starts with two timeval values, followed
+  // by the signed long ru_maxrss in KiB. Report process high-water RSS.
+  let usage = [0u8;144]
+  if Linux.usage(98,0,mut usage) != 0 { return 5 }
+  let rss = 0u64
+  for i in 0..8 { rss |= usage[32+i].to_u64() << (8*i) }
+  std.os.print("{\"logical_bytes\":${logical},\"wire_bytes\":${compressed},\"elapsed_ns\":${elapsed},\"peak_rss_kib\":${rss},\"explicit_heap_allocations_in_loop\":0}\n") catch { _ => return 6 }
+ }
+ 0
+}

@@ -1,0 +1,96 @@
+namespace staged_restore
+
+// Fixed names in an exclusively controlled working directory. The temporary
+// name must not exist. Publication replaces the destination only after validation.
+extern service Linux {
+ fn open(n: i64, dir: i64, path: std.ffi.CStr, flags: i32, mode: u32) -> i64 = "syscall"
+ fn close(n: i64, fd: i32) -> i64 = "syscall"
+ fn read(n: i64, fd: i32, @ptr mut data: [u8], len: u64) -> i64 = "syscall"
+ fn write(n: i64, fd: i32, @ptr data: [u8], len: u64) -> i64 = "syscall"
+ fn sync(n: i64, fd: i32) -> i64 = "syscall"
+ fn rename(n: i64, olddir: i32, old: std.ffi.CStr, newdir: i32, new: std.ffi.CStr, flags: u32) -> i64 = "syscall"
+ fn unlink(n: i64, dir: i64, path: std.ffi.CStr, flags: i32) -> i64 = "syscall"
+}
+priv fn write_all(fd: i32, data: [u8]) -> bool needs { Linux, std.Unsafe } {
+ let p = 0u64
+ while p < data.len() {
+  let n = Linux.write(1,fd,data[p..data.len()],data.len()-p)
+  if n == -4 { continue }
+  if n <= 0 { return false }
+  p += n.to_u64()
+ }
+ true
+}
+// Call only after syncing the generation's recording. The application
+// retains the previous generation until this publication is confirmed.
+// Result 9 means rename succeeded and directory durability is uncertain.
+pub fn publish_index(dir: i32, index: blood_recording_index.Index) -> u8 needs { Linux, std.Unsafe } {
+ let bytes = [0u8;280]
+ let size = index.encode(mut bytes) catch { _ => return 1 }
+ let fd = Linux.open(257,dir.to_i64(),c"index.tmp",0x800c2,384).to_i32()
+ if fd < 0 { return 2 }
+ let owned = true
+ let published = false
+ defer {
+  if owned { let _ = Linux.close(3,fd) }
+  if !published { let _ = Linux.unlink(263,dir.to_i64(),c"index.tmp",0) }
+ }
+ if !write_all(fd,bytes[0..size]) || Linux.sync(74,fd) != 0 { return 3 }
+ owned = false
+ if Linux.close(3,fd) != 0 { return 4 }
+ if Linux.rename(316,dir,c"index.tmp",dir,c"recording.idx",0) != 0 { return 5 }
+ published = true
+ if Linux.sync(74,dir) != 0 { return 9 }
+ 0
+}
+priv fn restore(dir: i32) -> u8 needs { Linux, std.Unsafe } {
+ let src = Linux.open(257,dir.to_i64(),c"recording.lz4",0xa0000,0).to_i32()
+ if src < 0 { return 1 }
+ defer { let _ = Linux.close(3,src) }
+ let dst = Linux.open(257,dir.to_i64(),c"restore.tmp",0x800c2,384).to_i32()
+ if dst < 0 { return 2 }
+ let owned = true
+ let published = false
+ defer {
+  if owned { let _ = Linux.close(3,dst) }
+  if !published { let _ = Linux.unlink(263,dir.to_i64(),c"restore.tmp",0) }
+ }
+ let dec = blood_compression.Decoder.with_limits(blood_compression.DecodeLimits {
+  max_output_bytes: 1073741824, max_input_bytes: 1073741824,
+  max_frames: 65536, max_work_units: 1048576 })
+ let input = [0u8;16384]
+ let output = [0u8;8192]
+ loop {
+  let n = Linux.read(0,src,mut input,16384)
+  if n == -4 { continue }
+  if n < 0 { return 3 }
+  let size = n.to_u64()
+  let p = 0u64
+  loop {
+   let step = dec.step(input[p..size],mut output,size == 0) catch { _ => return 4 }
+   if !write_all(dst,output[0..step.produced]) { return 5 }
+   p += step.consumed
+   if step.status is .Done {
+    if size != 0 || Linux.sync(74,dst) != 0 { return 6 }
+    owned = false
+    if Linux.close(3,dst) != 0 { return 7 }
+    if Linux.rename(316,dir,c"restore.tmp",dir,c"restored.pcap",0) != 0 { return 8 }
+    published = true
+    if Linux.sync(74,dir) != 0 { return 9 }
+    return 0
+   }
+   if step.status is .Input && p == size && size != 0 { break }
+   if step.consumed == 0 && step.produced == 0 { return 10 }
+  }
+ }
+ 11
+}
+pub fn main() -> u8 {
+ provide { Linux, std.Unsafe } {
+  let dir = Linux.open(257,-100,c".",0x90000,0).to_i32()
+  if dir < 0 { return 12 }
+  let result = restore(dir)
+  let _ = Linux.close(3,dir)
+  result
+ }
+}

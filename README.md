@@ -1,4 +1,6 @@
-# Blood compression 1.0.0
+# Blood compression 1.2.0
+
+[Release changes](CHANGELOG.md) · [Verification and rollback](docs/release.md) · [Reporting issues](SECURITY.md)
 
 Native Blood LZ4 block and frame compression on Linux x86-64. The production
 package has no external native dependencies. The release compiler is Blood
@@ -64,6 +66,56 @@ Build the blocking file and pipe example with `make pipe`. The decoder
 limits the total decoded output to 1 GiB. Keep partial output in a temporary
 file and publish it only after a successful exit.
 
+## Bounded decoding and recording restore
+
+`Decoder.with_limits(DecodeLimits { max_output_bytes, max_input_bytes,
+max_frames, max_work_units })` adds explicit stream-wide policy bounds.
+Each frame and each data block consumes one work unit. Skippable payload
+bytes count against input. Existing `Decoder.new(limit)` callers retain their
+original output-only policy. Discard the decoder and its provisional output
+after any error. `decode_frame` distinguishes caller output capacity from
+the configured output limit.
+
+`make indexed` builds and runs the independent-frame seek example. Its
+bounded index binds offsets to a caller-supplied recording identity. The
+example keeps the index in memory. Persisted indexes need a trusted identity,
+version, validation and atomic publication owned by the recording application.
+`make staged-restore` builds the Linux restore example. In an exclusively
+controlled directory it reads `recording.lz4`, creates `restore.tmp`
+exclusively, verifies all frames, syncs and renames to `restored.pcap`,
+then syncs the directory. Exit 9 means publication occurred with uncertain
+directory durability. Preserve the previous authoritative recording and
+verify the outcome before retrying. Use a disposable directory for examples.
+
+Frame checksums detect accidental corruption and do not authenticate data.
+Capture timestamps, ordering and packet bytes are preserved by byte-identical
+round trips. Rewind owns its capture format, retention and rollback policy.
+
+## Recording index adapter
+
+Import [blood_recording_index](adapters/index/) from a local path when
+random access is needed. `Index.new(identity)` and `append` build a bounded
+index of up to 16 independent frames. `Index.encode` writes the versioned
+sidecar into caller storage. `Index.decode(bytes, identity, recording_length)`
+validates length, CRC, count, arithmetic and generation identity.
+`seek_segment` decodes a full indexed frame into staging storage. Discard
+staging on error. The caller supplies a recording identity that changes
+whenever recording content changes. CRC-32 provides corruption detection.
+
+Publish the recording and its generation-bound sidecar using the
+application's durable staging protocol. Write the sidecar to a new temporary
+file, sync it, rename within the same trusted directory and sync the directory.
+Reject mismatched generations and incomplete sidecars on recovery. Keep the
+previous generation available until publication is confirmed. The example
+tests exercise every truncated sidecar prefix and a corrupted checksum.
+
+`make capture-bench` runs a synthetic PCAP-shaped streaming workload beyond
+the codec scratch size. It reports logical and wire bytes, elapsed time,
+process peak RSS and explicit heap allocations in the loop. The latter
+counts source-level allocations only. Use an allocator profiler for compiler
+and runtime allocations and repeat with approved representative recordings
+before deployment.
+
 ```sh
 .work/compression_pipe --encode < recording.pcap > recording.lz4
 .work/compression_pipe --decode < recording.lz4 > restored.tmp
@@ -72,7 +124,7 @@ cmp recording.pcap restored.tmp
 
 ## Release checks
 
-Run `make qualify` to build and check the 1.0.0 artifacts. See the
+Run `make qualify` to build and check the 1.2.0 artifacts. See the
 [compatibility and validation notes](docs/validation.md) for migration,
 optional test dependencies and known limits. The
-[core API snapshot](docs/api-1.0.txt) records the package grants and declarations.
+[API snapshot](docs/api-1.2.txt) records the package grants and declarations.

@@ -1,5 +1,5 @@
 Package {
- name: "compression_pipe", version: "1.0.0", entry: "compression_pipe.main"
+ name: "compression_pipe", version: "1.2.0", entry: "compression_pipe.main"
  caps: [.Env, .Stdio], ffi: Ffi { symbols: ["read","write","__errno_location"] }
  deps: [Dep { name: "blood_compression", source: .Path { path: "../../packages/compression" } }]
 }

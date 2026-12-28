@@ -107,6 +107,22 @@ pub fn main() -> u8 {
                                stdout=subprocess.DEVNULL, timeout=30)
     if truncated.returncode != 4:
         raise AssertionError("expected a decoding error for a truncated frame")
+    # Concatenated independent peer frames and skippable records share the
+    # decoder's output budget and must reset their block history.
+    import struct
+    skipped = struct.pack("<II", 0x184D2A50, 4) + b"skip"
+    a, b = b"capture record one" * 2000, rng.randbytes(65537)
+    combined = encode(a) + skipped + encode(b)
+    if run("--decode", combined) != a + b:
+        raise AssertionError("concatenated peer frames differed")
+    # Blood's encoder emits a content checksum. A damaged final checksum
+    # must fail even after the pipe has emitted provisional bytes.
+    damaged = bytearray(run("--encode", a))
+    damaged[-1] ^= 1
+    rejected = subprocess.run([program, "--decode"], input=damaged,
+                              stdout=subprocess.DEVNULL, timeout=30)
+    if rejected.returncode != 4:
+        raise AssertionError("expected a checksum error")
     print("PASS 7 binary pipe datasets and truncated frame rejection")
     print("PASS independent liblz4 -> Blood and Blood -> liblz4")
 
