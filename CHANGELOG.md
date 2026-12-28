@@ -1,5 +1,13 @@
 # Blood-compression
 
+## 2.0.0
+
+Breaking: use `blood_compression_ext` from `packages/compression_ext` and the renamed optional adapters. The project directory is `blood-compression-ext`.
+
+Replace raw block and whole-frame helper calls with `lz4`. Use `Encoder.step` and `Decoder.step` for incremental work. Keep BRI1, BRI2 and BRM1 data. A BRI1 entry describes exactly one frame.
+
+See [feature contracts and migration](docs/features.md) for the new boundaries.
+
 ## 1.3.0
 
 Handle empty raw blocks with checksums. Distinguish single-frame indexed

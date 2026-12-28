@@ -102,18 +102,19 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blood-lz4-peer-") as tmp:
         tmp = Path(tmp)
         shutil.copytree(root / "packages", tmp / "packages")
+        shutil.copyfile(root / "package.lock", tmp / "package.lock")
         (tmp / "workspace.blood").write_text('Workspace { members: ["packages/*", "peer"], toolchain: "0.0.25" }\n')
         peer = tmp / "peer"
         peer.mkdir()
-        (peer / "package.blood").write_text('Package { name: "peer", entry: "peer.main", caps: [.Stdio], ffi: Ffi {}, deps: [Dep { name: "blood_compression", source: .Path { path: "../packages/compression" } }] }\n')
+        (peer / "package.blood").write_text('Package { name: "peer", entry: "peer.main", caps: [.Stdio], ffi: Ffi {}, deps: [Dep { name: "blood_compression_ext", source: .Path { path: "../packages/compression_ext" } }] }\n')
         (peer / "main.blood").write_text("""namespace peer
 pub fn main() -> u8 {
  let expected: [u8;""" + str(len(payload)) + """] = """ + literal(payload) + """
  let fixture: [u8;""" + str(len(fixture)) + """] = """ + literal(fixture) + """
  let decoded = [0u8;""" + str(len(payload)) + """]
- let n = blood_compression.decode_frame(fixture,mut decoded,""" + str(len(payload)) + """) catch { _ => return 1 }
+ let n = blood_compression_ext.decode_frame(fixture,mut decoded,""" + str(len(payload)) + """) catch { _ => return 1 }
  if n != """ + str(len(payload)) + """ || !std.bytes.eq(decoded,expected) { return 2 }
- let enc = blood_compression.Encoder.new()
+ let enc = blood_compression_ext.Encoder.new()
  let wire = [0u8;""" + str(len(payload) + 100) + """]
  let p = enc.step(expected,mut wire,true) catch { _ => return 3 }
  if !(p.status is .Done) { return 4 }

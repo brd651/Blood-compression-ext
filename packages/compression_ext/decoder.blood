@@ -1,0 +1,189 @@
+namespace blood_compression_ext
+
+/// Incremental decoder for standard LZ4 frames with blocks up to 64 KiB.
+/// Limits apply across all frames. Dictionary IDs are unsupported.
+pub struct Decoder {
+ priv packet: [u8;65536], priv window: [u8;131072],
+ priv have: u64, priv need: u64, priv phase: u32, priv sent: u64,
+ priv end: u64, priv history: u64, priv total: u64, priv limit: u64,
+ priv flags: u8, priv tag: u32, priv hash: lz4.Xxh32, priv block_hash: lz4.Xxh32,
+ priv declared: Option<u64>, priv frame_total: u64, priv skip: u64,
+ priv seen: bool, priv done: bool, priv input_total: u64,
+ priv input_limit: u64, priv frames: u64, priv frame_limit: u64,
+ priv work: u64, priv work_limit: u64, priv first_frame: bool
+}
+pub fn Decoder.new(limit: u64) -> Decoder {
+ Decoder { packet: [0;65536], window: [0;131072], have: 0, need: 4,
+ phase: 0, sent: 0, end: 0, history: 0, total: 0, limit, flags: 0, tag: 0,
+ hash: lz4.Xxh32.new(0), block_hash: lz4.Xxh32.new(0), declared: .None, frame_total: 0,
+ skip: 0, seen: false, done: false, input_total: 0, input_limit: 0xffffffffffffffffu64,
+ frames: 0, frame_limit: 0xffffffffffffffffu64, work: 0, work_limit: 0xffffffffffffffffu64, first_frame: false }
+}
+pub fn Decoder.single_frame(limits: DecodeLimits) -> Decoder {
+ let d = Decoder.with_limits(limits)
+ d.first_frame = true
+ d
+}
+// Reset all stream state, counters and history while preserving the chosen mode.
+pub fn Decoder.reset(mut d: Decoder, limits: DecodeLimits) {
+ let single = d.first_frame
+ d = Decoder.with_limits(limits)
+ d.first_frame = single
+}
+pub fn Decoder.with_limits(limits: DecodeLimits) -> Decoder {
+ let d = Decoder.new(limits.max_output_bytes)
+ d.input_limit = limits.max_input_bytes
+ d.frame_limit = limits.max_frames
+ d.work_limit = limits.max_work_units
+ d
+}
+// Phases 0 magic, 1 descriptor, 2 block size, 3 block, 4 block checksum,
+// 5 output, 6 content checksum, 7 skippable length, 8 skippable data.
+pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool) -> Progress
+ fails { StreamError } {
+ let remaining = d.input_limit - d.input_total
+ let offered = std.num.min(remaining,input.len())
+ let p = d.advance(input[0..offered],mut output,finish && offered == input.len())?
+ d.input_total += p.consumed
+ if p.status is .Input {
+  if p.consumed == offered && offered < input.len() { fail StreamError.Limit }
+ }
+ p
+}
+priv fn Decoder.advance(mut d: Decoder, input: [u8], mut output: [u8], finish: bool) -> Progress
+ fails { StreamError } {
+ if d.done {
+  if input.len() != 0 { fail StreamError.Finished }
+  return Progress { consumed: 0, produced: 0, status: .Done }
+ }
+ let consumed = 0u64
+ let produced = 0u64
+ loop {
+  if d.phase == 0 && d.first_frame && d.seen {
+   d.done = true
+   return Progress { consumed, produced, status: .Done }
+  }
+  if d.phase == 5 {
+   let capacity = output.len()
+   let drained = std.slice.copy_bytes(mut output[produced..capacity],d.window[d.sent..d.end])
+   d.sent += drained
+   produced += drained
+   if d.sent < d.end { return Progress { consumed, produced, status: .Output } }
+   // Retain the last 65535 bytes for linked block references.
+   let keep = std.num.min(d.end,65535)
+   std.slice.copy_within(mut d.window,0,d.end-keep,keep)
+   d.history = keep
+   d.phase = 2; d.have = 0; d.need = 4
+   continue
+  }
+  if d.phase == 8 {
+   let take = std.num.min(d.skip,input.len()-consumed)
+   consumed += take; d.skip -= take
+   if d.skip == 0 { d.phase = 0; d.have = 0; d.need = 4; d.seen = true; continue }
+   if finish { fail StreamError.Incomplete }
+   return Progress { consumed, produced, status: .Input }
+  }
+  let copied = std.slice.copy_bytes(mut d.packet[d.have..d.need],input[consumed..input.len()])
+  d.have += copied
+  consumed += copied
+  if d.have < d.need {
+   if finish {
+    if d.phase == 0 && d.have == 0 && d.seen {
+     d.done = true
+     return Progress { consumed, produced, status: .Done }
+    }
+    fail StreamError.Incomplete
+   }
+   return Progress { consumed, produced, status: .Input }
+  }
+  if d.phase == 0 {
+   let magic = std.bytes.load_u32_le(d.packet,0)
+   if d.frames == d.frame_limit || d.work == d.work_limit { fail StreamError.Limit }
+   d.frames += 1; d.work += 1
+   if (magic & 0xfffffff0u32) == 0x184d2a50u32 {
+    if d.first_frame { fail StreamError.Unsupported }
+    d.phase = 7; d.have = 0; d.need = 4; continue
+   }
+   if magic != 0x184d2204u32 { fail StreamError.Malformed }
+   d.phase = 1; d.need = 7; continue
+  }
+  if d.phase == 7 {
+   d.skip = std.bytes.load_u32_le(d.packet,0).to_u64()
+   d.phase = 8; d.have = 0; continue
+  }
+  if d.phase == 1 {
+   let flags = d.packet[4]
+   if (flags & 0xc0) != 0x40 || (flags & 3) != 0 { fail StreamError.Unsupported }
+   if d.packet[5] != 0x40 { fail StreamError.Unsupported }
+   let header = if (flags & 8) != 0 { 15u64 } else { 7u64 }
+   if d.have < header { d.need = header; continue }
+   let descriptor = inspect_frame(d.packet[0..header])?
+   d.declared = .None
+   if descriptor.content_size {
+    let n = std.bytes.load_u64_le(d.packet,6)
+    if n > d.limit-d.total { fail StreamError.Limit }
+    d.declared = .Some(n)
+   }
+   d.flags = flags; d.hash = lz4.Xxh32.new(0); d.history = 0; d.frame_total = 0
+   d.phase = 2; d.have = 0; d.need = 4; continue
+  }
+  if d.phase == 2 {
+   d.tag = std.bytes.load_u32_le(d.packet,0)
+   if d.tag == 0 {
+    if d.declared is .Some(n) { if n != d.frame_total { fail StreamError.Malformed } }
+    d.have = 0
+    if (d.flags & 4) != 0 { d.phase = 6; d.need = 4 }
+    else { d.phase = 0; d.need = 4; d.seen = true }
+    continue
+   }
+   let size = (d.tag & 0x7fffffffu32).to_u64()
+   if (size == 0 && (d.tag & 0x80000000u32) == 0) || size > STREAM_BLOCK { fail StreamError.Malformed }
+   if d.work == d.work_limit { fail StreamError.Limit }
+   d.work += 1
+   d.phase = 3; d.have = 0; d.need = size; continue
+  }
+  if d.phase == 3 {
+   let size = d.need
+   if (d.flags & 16) != 0 {
+    d.block_hash = lz4.Xxh32.new(0)
+    d.block_hash.update(d.packet[0..size])
+   }
+   let history = if (d.flags & 32) != 0 { 0u64 } else { d.history }
+   d.history = history
+   let count = 0u64
+   if (d.tag & 0x80000000u32) != 0 {
+    count = size
+    let _ = std.slice.copy_bytes(mut d.window[history..history+size],d.packet[0..size])
+   } else {
+    let n = lz4.decompress_block_slice_at(d.packet[0..size],mut d.window[0..history+STREAM_BLOCK],history) catch { _ => fail StreamError.Malformed }
+    count = n
+   }
+   if count > d.limit-d.total { fail StreamError.Limit }
+   d.total += count; d.frame_total += count
+   d.hash.update(d.window[history..history+count])
+   d.sent = history; d.end = history+count
+   d.have = 0
+   if (d.flags & 16) != 0 { d.phase = 4; d.need = 4 }
+   else { d.phase = 5 }
+   continue
+  }
+  if d.phase == 4 {
+   if std.bytes.load_u32_le(d.packet,0) != d.block_hash.finish() { fail StreamError.Checksum }
+   d.phase = 5; d.have = 0; continue
+  }
+  if d.phase == 6 {
+   if std.bytes.load_u32_le(d.packet,0) != d.hash.finish() { fail StreamError.Checksum }
+   d.phase = 0; d.have = 0; d.need = 4; d.seen = true; continue
+  }
+  fail StreamError.Malformed
+ }
+ Progress { consumed, produced, status: .Input }
+}
+
+pub fn decode_frame(src: [u8], mut dst: [u8], limit: u64) -> u64 fails { StreamError } {
+ let d = Decoder.new(limit)
+ let p = d.step(src,mut dst,true)?
+ if p.status is .Output { fail StreamError.Output }
+ if !(p.status is .Done) { fail StreamError.Incomplete }
+ p.produced
+}

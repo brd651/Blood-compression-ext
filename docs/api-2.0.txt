@@ -1,0 +1,51 @@
+Package { name: "blood_compression_ext" version: "*" caps: [] deps: [Dep { name: "lz4", source: .Blood, caps: [] }] }
+blood_compression_ext.DecodeLimits | pub struct DecodeLimits { pub max_output_bytes: u64, pub max_input_bytes: u64, pub max_frames: u64, pub max_work_units: u64 }
+blood_compression_ext.Decoder | pub struct Decoder { priv packet: [u8;65536], priv window: [u8;131072], priv have: u64, priv need: u64, priv phase: u32, priv sent: u64, priv end: u64, priv history: u64, priv total: u64, priv limit: u64, priv flags: u8, priv tag: u32, priv hash: lz4.Xxh32, priv block_hash: lz4.Xxh32, priv declared: Option<u64>, priv frame_total: u64, priv skip: u64, priv seen: bool, priv done: bool, priv input_total: u64, priv input_limit: u64, priv frames: u64, priv frame_limit: u64, priv work: u64, priv work_limit: u64, priv first_frame: bool }
+blood_compression_ext.Decoder.new | pub fn Decoder.new(limit: u64) -> Decoder
+blood_compression_ext.Decoder.reset | pub fn Decoder.reset(mut d: Decoder, limits: DecodeLimits)
+blood_compression_ext.Decoder.single_frame | pub fn Decoder.single_frame(limits: DecodeLimits) -> Decoder
+blood_compression_ext.Decoder.step | pub fn Decoder.step(mut d: Decoder, input: [u8], mut output: [u8], finish: bool) -> Progress fails { StreamError }
+blood_compression_ext.Decoder.with_limits | pub fn Decoder.with_limits(limits: DecodeLimits) -> Decoder
+blood_compression_ext.Encoder | pub struct Encoder { priv block: [u8;65536], priv packet: [u8;65817], priv scratch: lz4.CompressScratch, priv used: u64, priv length: u64, priv sent: u64, priv phase: u32, priv hash: lz4.Xxh32, priv ending: bool }
+blood_compression_ext.Encoder.new | pub fn Encoder.new() -> Encoder
+blood_compression_ext.Encoder.step | pub fn Encoder.step(mut e: Encoder, input: [u8], mut output: [u8], finish: bool) -> Progress fails { StreamError }
+blood_compression_ext.FrameDescriptor | pub struct FrameDescriptor { pub version: u8, pub size_code: u8, pub block_bytes: u64, pub linked: bool, pub block_checksum: bool, pub content_checksum: bool, pub content_size: bool, pub dictionary: bool, pub dictionary_id: u32, pub header_bytes: u64, pub stream_supported: bool }
+blood_compression_ext.Progress | pub struct Progress { pub consumed: u64, pub produced: u64, pub status: Status }
+blood_compression_ext.STREAM_BLOCK | pub const STREAM_BLOCK: u64 = 65536
+blood_compression_ext.Status | pub enum Status { Input, Output, Done }
+blood_compression_ext.StreamError | pub enum StreamError { Incomplete, Output, Unsupported, Checksum, Malformed, Limit, Finished }
+blood_compression_ext.decode_frame | pub fn decode_frame(src: [u8], mut dst: [u8], limit: u64) -> u64 fails { StreamError }
+blood_compression_ext.decode_profile_frame | pub fn decode_profile_frame(src: [u8], mut dst: [u8], mut scratch: [u8], limit: u64, dictionary_id: u32, dictionary: [u8]) -> u64 fails { StreamError }
+blood_compression_ext.frame_bound | pub fn frame_bound(size: u64) -> Option<u64>
+blood_compression_ext.inspect_frame | pub fn inspect_frame(src: [u8]) -> FrameDescriptor fails { StreamError }
+blood_compression_ext.profile_scratch | pub fn profile_scratch(block_bytes: u64) -> Option<u64>
+adapters/index | @derive(Copy) pub struct FrameEntry { pub logical_offset: u64, pub compressed_offset: u64, pub compressed_length: u64, pub decoded_length: u64 }
+adapters/index | @derive(Copy) pub struct Page { pub logical_offset: u64, pub compressed_offset: u64, pub sidecar_offset: u64, pub logical_length: u64, pub compressed_length: u64, pub sidecar_length: u64 }
+adapters/index | Package { name: "blood_compression_ext_index", version: "*", ffi: Ffi {} deps: [Dep { name: "blood_compression_ext", source: .Path { path: "../../packages/compression_ext" } }] }
+adapters/index | pub enum IndexError { Bounds, Identity, Capacity, Invalid }
+adapters/index | pub fn Generation.decode(bytes: [u8]) -> Generation fails { IndexError }
+adapters/index | pub fn Generation.open_index(generation: Generation, bytes: [u8]) -> Index fails { IndexError }
+adapters/index | pub fn Index.append(mut index: Index, compressed_length: u64, decoded_length: u64) -> bool
+adapters/index | pub fn Index.count(index: Index) -> u64
+adapters/index | pub fn Index.decode(bytes: [u8], identity: u64, recording_length: u64) -> Index fails { IndexError }
+adapters/index | pub fn Index.encode(index: Index, mut output: [u8]) -> u64 fails { IndexError }
+adapters/index | pub fn Index.encoded_size(index: Index) -> u64
+adapters/index | pub fn Index.entry(index: Index, position: u64) -> FrameEntry fails { IndexError }
+adapters/index | pub fn Index.find(index: Index, identity: u64, offset: u64) -> FrameEntry fails { IndexError }
+adapters/index | pub fn Index.logical_length(index: Index) -> u64
+adapters/index | pub fn Index.new(identity: u64) -> Index
+adapters/index | pub fn Pages.append(mut pages: Pages, page: Index) -> bool
+adapters/index | pub fn Pages.decode_directory(bytes: [u8], identity: u64, recording_length: u64, sidecar_length: u64) -> Pages fails { IndexError }
+adapters/index | pub fn Pages.encode_directory(pages: Pages, mut output: [u8]) -> u64 fails { IndexError }
+adapters/index | pub fn Pages.find(pages: Pages, identity: u64, offset: u64) -> Page fails { IndexError }
+adapters/index | pub fn Pages.new(identity: u64) -> Pages
+adapters/index | pub fn Pages.open_page(pages: Pages, identity: u64, page: Page, bytes: [u8]) -> Index fails { IndexError }
+adapters/index | pub fn seek_segment(recording: [u8], index: Index, identity: u64, offset: u64, mut staging: [u8], budget: u64) -> u64 fails { IndexError }
+adapters/index | pub fn valid_generation_name(name: [u8]) -> bool
+adapters/index | pub struct Generation { pub identity: u64, pub recording_length: u64, priv index_crc: u32, pub recording_name: [u8;64], pub index_name: [u8;64] }
+adapters/index | pub struct Index { priv entries: [FrameEntry;16], priv count: u64, priv logical: u64, priv compressed: u64, priv identity: u64 }
+adapters/index | pub struct Pages { priv pages: [Page;16], priv count: u64, priv logical: u64, priv compressed: u64, priv sidecar: u64, priv identity: u64 }
+adapters/recording | Package { name: "blood_compression_ext_recording", version: "*", ffi: Ffi { symbols: ["syscall"] } deps: [Dep { name: "blood_compression_ext", source: .Path { path: "../../packages/compression_ext" } }, Dep { name: "blood_compression_ext_index", source: .Path { path: "../index" } }] }
+adapters/recording | pub extern service Native { fn read_at(n: i64, fd: i32, @ptr mut output: [u8], length: u64, offset: i64) -> i64 = "syscall" }
+adapters/recording | pub fn seek_at(fd: i32, recording_length: u64, index: blood_compression_ext_index.Index, identity: u64, offset: u64, mut scratch: [u8], mut staging: [u8], compressed_limit: u64, decoded_limit: u64) -> u64 needs { Native } fails { blood_compression_ext_index.IndexError }
+adapters/recording | pub fn seek_page_at(fd: i32, recording_length: u64, pages: blood_compression_ext_index.Pages, identity: u64, offset: u64, page_bytes: [u8], mut scratch: [u8], mut staging: [u8], compressed_limit: u64, decoded_limit: u64) -> u64 needs { Native } fails { blood_compression_ext_index.IndexError }

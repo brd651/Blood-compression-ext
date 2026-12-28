@@ -1,24 +1,18 @@
-# Blood compression 1.3.0
+# Blood-compression-ext
 
-Handle empty raw blocks with checksums. Distinguish single-frame indexed
-reads from concatenated streams. Inspect LZ4 headers and select bounded
-scratch for larger blocks and explicit dictionaries. Add BRI2 page
-directories, positional reads and publication through a BRM1 manifest.
+**LZ4 streaming and recording indexes** for Linux x86-64 with Blood 0.0.25.
 
-Keep existing one-frame BRI1 entries. Reindex grouped entries before
-strict seeks. Existing streaming budgets still apply. Larger blocks and
-dictionaries require explicit opt-in. The Linux recording adapter
-borrows a descriptor and requires FFI permission.
+Use Blood’s [official LZ4 package](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/lz4) for raw blocks, block bounds, XXH32 and whole-frame jobs. This extension adds bounded incremental processing, exact frame stops, dictionary selection, indexed seeks and recording publication.
+
+Start with the [example](examples/compression/main.blood) or the [feature contracts and migration guide](docs/features.md). The 2.0 namespace is `blood_compression_ext`.
+
+Run `blood pkg fetch` from this checkout once with network access to populate the cache from `package.lock`. Subsequent verification runs offline.
 
 [Release changes](CHANGELOG.md) · [Verification and rollback](docs/release.md) · [Reporting issues](SECURITY.md)
 
-Native Blood LZ4 block and frame compression on Linux x86-64. The production
-package has no external native dependencies. The release compiler is Blood
-0.0.25 with its matching standard library.
-
 ## Streaming
 
-Import `blood_compression` from [packages/compression](packages/compression/).
+Import `blood_compression_ext` from [packages/compression_ext](packages/compression_ext/).
 Create an `Encoder` with `Encoder.new()` or a `Decoder` with
 `Decoder.new(max_total_output_bytes)`. Call `step(input, mut output, finish)`
 repeatedly. Advance the input by `Progress.consumed` and retain the first
@@ -38,18 +32,16 @@ State owns fixed-size working arrays. Allocate one state per stream and avoid
 copying it unnecessarily.
 
 `frame_bound` estimates the maximum encoder output for a complete input.
-`stream_scratch` reports encoder scratch capacity. The one-shot
-`decode_frame` accepts a stream and a total output limit. The earlier
-`lz4_compress`, `lz4_decompress`, `lz4_bound`, `frame_compress` and
-`frame_decompress` functions remain available. Their optional results
-can leave partial output on failure. CRC-32 and XXH32 detect corruption and
-provide no authentication.
+`decode_frame` accepts a stream and a total output limit. Use the official
+`lz4` package directly for one-shot operations. CRC-32 and XXH32 detect
+corruption and provide no authentication.
 
 ## Build and verification
 
 Use Blood 0.0.25, Clang 21, GNU Make and coreutils.
 
 ```sh
+blood pkg fetch
 make verify
 make benchmark
 make interop
@@ -103,7 +95,7 @@ round trips. Rewind owns its capture format, retention and rollback policy.
 
 ## Recording index adapter
 
-Import [blood_recording_index](adapters/index/) from a local path when
+Import [blood_compression_ext_index](adapters/index/) from a local path when
 random access is needed. `Index.new(identity)` and `append` build a bounded
 index of up to 16 independent frames. `Index.encode` writes the versioned
 sidecar into caller storage. `Index.decode(bytes, identity, recording_length)`
@@ -140,8 +132,7 @@ default streaming decoder accepts size code 4 without dictionaries.
 `decode_profile_frame` opts into codes 4 through 7 using caller-provided
 scratch sized by `profile_scratch`. A dictionary-bearing frame requires
 the matching explicit ID and dictionary bytes. Limit and discard output
-on any error, including a final checksum mismatch. The legacy convenience
-decoder retains its independent, dictionary-free profile.
+on any error, including a final checksum mismatch. The `decode_frame` convenience function uses the same bounded streaming decoder.
 
 ## Positional reads and publication
 
@@ -177,7 +168,7 @@ cmp recording.pcap restored.tmp
 
 ## Release checks
 
-Run `make qualify` to build and check the 1.3.0 artifacts. See the
+Run `make qualify` to build and check the 2.0.0 artifacts. See the
 [compatibility and validation notes](docs/validation.md) for migration,
 optional test dependencies and known limits. The
-[API snapshot](docs/api-1.3.txt) records the package grants and declarations.
+[API snapshot](docs/api-2.0.txt) records the package grants and declarations.

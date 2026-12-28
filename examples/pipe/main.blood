@@ -23,8 +23,8 @@ priv fn emit(data: [u8]) -> bool needs { Linux, std.Unsafe } {
 priv fn pump(decode: bool) -> u8 needs { Linux, std.Unsafe } {
  let input = [0u8;16384]
  let output = [0u8;8192]
- let encoder = blood_compression.Encoder.new()
- let decoder = blood_compression.Decoder.new(1073741824)
+ let encoder = blood_compression_ext.Encoder.new()
+ let decoder = blood_compression_ext.Decoder.new(1073741824)
  loop {
   let n = Linux.read(0,mut input,16384)
   if n < 0 && interrupted() { continue }
@@ -62,7 +62,7 @@ priv fn profile() -> u8 needs { Linux, std.Unsafe } {
   if n == 0 { break }
   used += n.to_u64()
  }
- let n = blood_compression.decode_profile_frame(input[0..used],mut output,mut scratch,65536,7,b"abc") catch { _ => return 4 }
+ let .Ok(n) = try blood_compression_ext.decode_profile_frame(input[0..used],mut output,mut scratch,65536,7,b"abc") else { return 4 }
  if !emit(output[0..n]) { return 5 }
  0
 }

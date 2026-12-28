@@ -1,4 +1,4 @@
-namespace blood_recording_index
+namespace blood_compression_ext_index
 
 // BRI2 directory describes up to 16 independently checked BRI1 pages.
 // A page contains up to 16 frames. Read only the directory and selected page.
@@ -46,34 +46,33 @@ pub fn Pages.encode_directory(pages: Pages, mut output: [u8]) -> u64 fails { Ind
  let size = 24+24*pages.count
  if output.len() < size { fail IndexError.Bounds }
  output[0] = 66; output[1] = 82; output[2] = 73; output[3] = 50
- put64(mut output,4,pages.identity)
- put64(mut output,12,pages.count)
+ std.bytes.store_u64_le_slice(mut output,4,pages.identity)
+ std.bytes.store_u64_le_slice(mut output,12,pages.count)
  for i in 0..pages.count {
   let page = pages.pages[i]
-  put64(mut output,20+24*i,page.logical_length)
-  put64(mut output,28+24*i,page.compressed_length)
-  put64(mut output,36+24*i,page.sidecar_length)
+  std.bytes.store_u64_le_slice(mut output,20+24*i,page.logical_length)
+  std.bytes.store_u64_le_slice(mut output,28+24*i,page.compressed_length)
+  std.bytes.store_u64_le_slice(mut output,36+24*i,page.sidecar_length)
  }
- let crc = blood_compression.crc32(output[0..size-4]).to_u64()
- for i in 0..4 { output[size-4+i] = ((crc >> (8*i)) & 255).to_u8() }
+ let crc = std.hash.crc32(output[0..size-4])
+ std.bytes.store_u32_le_slice(mut output,size-4,crc)
  size
 }
 pub fn Pages.decode_directory(bytes: [u8], identity: u64, recording_length: u64,
  sidecar_length: u64) -> Pages fails { IndexError } {
  if bytes.len() < 24 || bytes[0] != 66 || bytes[1] != 82 || bytes[2] != 73 || bytes[3] != 50 { fail IndexError.Invalid }
- let count = get64(bytes,12)
+ let count = std.bytes.load_u64_le(bytes,12)
  if count > 16 || bytes.len() != 24+24*count { fail IndexError.Invalid }
  let size = bytes.len()
- let crc = 0u64
- for i in 0..4 { crc |= bytes[size-4+i].to_u64() << (8*i) }
- if blood_compression.crc32(bytes[0..size-4]).to_u64() != crc { fail IndexError.Invalid }
- if get64(bytes,4) != identity { fail IndexError.Identity }
+ let crc = std.bytes.load_u32_le(bytes,size-4)
+ if std.hash.crc32(bytes[0..size-4]) != crc { fail IndexError.Invalid }
+ if std.bytes.load_u64_le(bytes,4) != identity { fail IndexError.Identity }
  let pages = Pages.new(identity)
  let max = 0xffffffffffffffffu64
  for i in 0..count {
-  let logical = get64(bytes,20+24*i)
-  let compressed = get64(bytes,28+24*i)
-  let sidecar = get64(bytes,36+24*i)
+  let logical = std.bytes.load_u64_le(bytes,20+24*i)
+  let compressed = std.bytes.load_u64_le(bytes,28+24*i)
+  let sidecar = std.bytes.load_u64_le(bytes,36+24*i)
   if logical == 0 || compressed == 0 || sidecar < 40 || sidecar > 280 ||
    (sidecar-24)%16 != 0 || logical > max-pages.logical ||
    compressed > max-pages.compressed || sidecar > max-pages.sidecar { fail IndexError.Invalid }

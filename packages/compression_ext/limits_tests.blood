@@ -1,0 +1,44 @@
+namespace blood_compression_ext
+
+test "caller output and policy limits are distinct" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abcd",mut wire,true)?
+ let out = [0u8;4]
+ assert decode_frame(wire[0..p.produced],mut out,4)? == 4
+ assert (try decode_frame(wire[0..p.produced],mut out[0..3],4)) is .Err(.Output)
+ assert (try decode_frame(wire[0..p.produced],mut out,3)) is .Err(.Limit)
+}
+
+test "bounded decoder charges input frames and blocks" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abcd",mut wire,true)?
+ let out = [0u8;4]
+ let exact = DecodeLimits { max_output_bytes: 4, max_input_bytes: p.produced,
+  max_frames: 1, max_work_units: 2 }
+ let dec = Decoder.with_limits(exact)
+ let q = dec.step(wire[0..p.produced],mut out,true)?
+ assert q.status is .Done && q.produced == 4
+ let short = Decoder.with_limits(DecodeLimits { max_output_bytes: 4,
+  max_input_bytes: p.produced-1, max_frames: 1, max_work_units: 2 })
+ assert (try short.step(wire[0..p.produced],mut out,true)) is .Err(.Limit)
+ let noframe = Decoder.with_limits(DecodeLimits { max_output_bytes: 4,
+  max_input_bytes: p.produced, max_frames: 0, max_work_units: 2 })
+ assert (try noframe.step(wire[0..p.produced],mut out,true)) is .Err(.Limit)
+ let work = Decoder.with_limits(DecodeLimits { max_output_bytes: 4,
+  max_input_bytes: p.produced, max_frames: 1, max_work_units: 1 })
+ assert (try work.step(wire[0..p.produced],mut out,true)) is .Err(.Limit)
+}
+
+test "empty skippable frames consume frame and work budgets" {
+ let wire = [0u8;16]
+ std.bytes.store_u32_le_slice(mut wire,0,0x184d2a50u32)
+ std.bytes.store_u32_le_slice(mut wire,4,0)
+ std.bytes.store_u32_le_slice(mut wire,8,0x184d2a50u32)
+ std.bytes.store_u32_le_slice(mut wire,12,0)
+ let out = [0u8;1]
+ let dec = Decoder.with_limits(DecodeLimits { max_output_bytes: 0,
+  max_input_bytes: 16, max_frames: 1, max_work_units: 10 })
+ assert (try dec.step(wire,mut out,true)) is .Err(.Limit)
+}

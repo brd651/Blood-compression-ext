@@ -1,0 +1,25 @@
+namespace staged_restore
+
+// Fixed names in an exclusively controlled working directory. The temporary
+// name must not exist. Publication replaces the destination only after validation.
+priv extern service Linux {
+ fn open(n: i64, dir: i64, path: std.ffi.CStr, flags: i32, mode: u32) -> i64 = "syscall"
+ fn open_bytes(n: i64, dir: i64, @ptr path: [u8], flags: i32, mode: u32) -> i64 = "syscall"
+ fn close(n: i64, fd: i32) -> i64 = "syscall"
+ fn read(n: i64, fd: i32, @ptr mut data: [u8], len: u64) -> i64 = "syscall"
+ fn write(n: i64, fd: i32, @ptr data: [u8], len: u64) -> i64 = "syscall"
+ fn sync(n: i64, fd: i32) -> i64 = "syscall"
+ fn seek(n: i64, fd: i32, offset: i64, whence: i32) -> i64 = "syscall"
+ fn rename(n: i64, olddir: i32, old: std.ffi.CStr, newdir: i32, new: std.ffi.CStr, flags: u32) -> i64 = "syscall"
+ fn unlink(n: i64, dir: i64, path: std.ffi.CStr, flags: i32) -> i64 = "syscall"
+}
+priv fn write_all(fd: i32, data: [u8]) -> bool needs { Linux, std.Unsafe } {
+ let p = 0u64
+ while p < data.len() {
+  let n = Linux.write(1,fd,data[p..data.len()],data.len()-p)
+  if n == -4 { continue }
+  if n <= 0 { return false }
+  p += n.to_u64()
+ }
+ true
+}

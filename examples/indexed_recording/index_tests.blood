@@ -1,39 +1,39 @@
 namespace indexed_recording
 
 test "sidecar round trip and stale generation rejection" {
- let index = blood_recording_index.Index.new(73)
+ let index = blood_compression_ext_index.Index.new(73)
  assert index.append(40,100)
  assert index.append(50,200)
  let bytes = [0u8;280]
  let n = index.encode(mut bytes)?
  assert n == 56
- let restored = blood_recording_index.Index.decode(bytes[0..n],73,90)?
+ let restored = blood_compression_ext_index.Index.decode(bytes[0..n],73,90)?
  let entry = restored.find(73,100)?
  assert entry.compressed_offset == 40 && entry.logical_offset == 100
- assert (try blood_recording_index.Index.decode(bytes[0..n],74,90)) is .Err(.Identity)
- assert (try blood_recording_index.Index.decode(bytes[0..n],73,89)) is .Err(.Invalid)
+ assert (try blood_compression_ext_index.Index.decode(bytes[0..n],74,90)) is .Err(.Identity)
+ assert (try blood_compression_ext_index.Index.decode(bytes[0..n],73,89)) is .Err(.Invalid)
 }
 
 test "interrupted and corrupt sidecars cannot replace a valid index" {
- let old = blood_recording_index.Index.new(1)
+ let old = blood_compression_ext_index.Index.new(1)
  assert old.append(12,3)
- let next = blood_recording_index.Index.new(2)
+ let next = blood_compression_ext_index.Index.new(2)
  assert next.append(20,6)
  let published = [0u8;280]
  let staged = [0u8;280]
  let old_len = old.encode(mut published)?
  let new_len = next.encode(mut staged)?
  for n in 0..new_len {
-  assert (try blood_recording_index.Index.decode(staged[0..n],2,20)) is .Err(.Invalid)
+  assert (try blood_compression_ext_index.Index.decode(staged[0..n],2,20)) is .Err(.Invalid)
  }
  staged[new_len-1] ^= 1
- assert (try blood_recording_index.Index.decode(staged[0..new_len],2,20)) is .Err(.Invalid)
- let still_valid = blood_recording_index.Index.decode(published[0..old_len],1,12)?
+ assert (try blood_compression_ext_index.Index.decode(staged[0..new_len],2,20)) is .Err(.Invalid)
+ let still_valid = blood_compression_ext_index.Index.decode(published[0..old_len],1,12)?
  assert still_valid.find(1,0)?.decoded_length == 3
 }
 
 test "sidecar rejects overflow and short output" {
- let index = blood_recording_index.Index.new(9)
+ let index = blood_compression_ext_index.Index.new(9)
  assert !index.append(0,1)
  assert index.append(1,0xffffffffffffffffu64)
  assert !index.append(1,1)
@@ -42,15 +42,15 @@ test "sidecar rejects overflow and short output" {
 }
 test "strict index rejects grouped frames and trailing data" {
  let pair = [4u8,34,77,24,96,64,130,1,0,0,128,65,0,0,0,0,4,34,77,24,96,64,130,1,0,0,128,66,0,0,0,0]
- let index = blood_recording_index.Index.new(8)
+ let index = blood_compression_ext_index.Index.new(8)
  assert index.append(pair.len(),2)
  let out = [0u8;8]
- assert blood_compression.decode_frame(pair,mut out,8)? == 2
- assert (try blood_recording_index.seek_segment(pair,index,8,1,mut out,8)) is .Err(.Invalid)
+ assert blood_compression_ext.decode_frame(pair,mut out,8)? == 2
+ assert (try blood_compression_ext_index.seek_segment(pair,index,8,1,mut out,8)) is .Err(.Invalid)
 }
 test "generation names reject traversal and reserved names" {
- assert blood_recording_index.valid_generation_name(b"generation-42.lz4")
- assert !blood_recording_index.valid_generation_name(b"current.manifest")
- assert !blood_recording_index.valid_generation_name(b"generation-../bad")
- assert !blood_recording_index.valid_generation_name(b"generation-a/b")
+ assert blood_compression_ext_index.valid_generation_name(b"generation-42.lz4")
+ assert !blood_compression_ext_index.valid_generation_name(b"current.manifest")
+ assert !blood_compression_ext_index.valid_generation_name(b"generation-../bad")
+ assert !blood_compression_ext_index.valid_generation_name(b"generation-a/b")
 }

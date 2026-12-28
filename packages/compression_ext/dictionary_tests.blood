@@ -1,0 +1,40 @@
+namespace blood_compression_ext
+
+test "descriptor classes and explicit dictionary profile" {
+ let wire = [0u8;32]
+ std.bytes.store_u32_le_slice(mut wire,0,0x184d2204u32)
+ wire[4] = 0x61
+ for code in 4..8 {
+  wire[5] = (code*16).to_u8()
+  std.bytes.store_u32_le_slice(mut wire,6,7)
+  wire[10] = ((lz4.xxh32(wire[4..10],0) >> 8) & 255).to_u8()
+  let desc = inspect_frame(wire[0..11])?
+  assert desc.size_code == code.to_u8() && desc.dictionary && desc.dictionary_id == 7
+  assert !desc.stream_supported && desc.header_bytes == 11
+ }
+ wire[5] = 0x50
+ wire[10] = ((lz4.xxh32(wire[4..10],0) >> 8) & 255).to_u8()
+ std.bytes.store_u32_le_slice(mut wire,11,9)
+ wire[15] = 0; wire[16] = 3; wire[17] = 0; wire[18] = 0x50
+ for i in 0..5 { wire[19+i] = b"12345"[i] }
+ std.bytes.store_u32_le_slice(mut wire,24,0)
+ let scratch = [0u8;327679]
+ let out = [0u8;9]
+ assert (try decode_profile_frame(wire[0..28],mut out,mut scratch,9,8,b"abc")) is .Err(.Unsupported)
+ assert decode_profile_frame(wire[0..28],mut out,mut scratch,9,7,b"abc")? == 9
+ assert std.bytes.eq(out,b"abca12345")
+ wire[5] = 0x51
+ assert (try inspect_frame(wire[0..11])) is .Err(.Malformed)
+}
+
+test "profile rejects short headers scratch and damaged checksums" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abc",mut wire,true)?
+ let out = [0u8;3]
+ let scratch = [0u8;32]
+ assert (try inspect_frame(wire[0..6])) is .Err(.Incomplete)
+ assert (try decode_profile_frame(wire[0..p.produced],mut out,mut scratch,3,0,[])) is .Err(.Output)
+ wire[6] ^= 1
+ assert (try inspect_frame(wire[0..p.produced])) is .Err(.Checksum)
+}

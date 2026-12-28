@@ -1,0 +1,24 @@
+namespace staged_restore
+
+// Call only after syncing the generation's recording. The application
+// retains the previous generation until this publication is confirmed.
+// Result 9 means rename succeeded and directory durability is uncertain.
+pub fn publish_index(dir: i32, index: blood_compression_ext_index.Index) -> u8 needs { Linux, std.Unsafe } {
+ let bytes = [0u8;280]
+ let .Ok(size) = try index.encode(mut bytes) else { return 1 }
+ let fd = Linux.open(257,dir.to_i64(),c"index.tmp",0x800c2,384).to_i32()
+ if fd < 0 { return 2 }
+ let owned = true
+ let published = false
+ defer {
+  if owned { let _ = Linux.close(3,fd) }
+  if !published { let _ = Linux.unlink(263,dir.to_i64(),c"index.tmp",0) }
+ }
+ if !write_all(fd,bytes[0..size]) || Linux.sync(74,fd) != 0 { return 3 }
+ owned = false
+ if Linux.close(3,fd) != 0 { return 4 }
+ if Linux.rename(316,dir,c"index.tmp",dir,c"recording.idx",0) != 0 { return 5 }
+ published = true
+ if Linux.sync(74,dir) != 0 { return 9 }
+ 0
+}

@@ -1,9 +1,9 @@
-namespace blood_recording_index
+namespace blood_compression_ext_index
 
 // BRM1 binds the active generation to the exact BRI1 bytes. The directory
 // owner derives immutable file names from identity and serializes publishers.
 pub struct Generation {
- pub identity: u64, pub recording_length: u64, priv index_crc: u64,
+ pub identity: u64, pub recording_length: u64, priv index_crc: u32,
  pub recording_name: [u8;64], pub index_name: [u8;64]
 }
 // Names are bounded basenames in the caller-controlled directory.
@@ -29,17 +29,15 @@ pub fn Generation.decode(bytes: [u8]) -> Generation fails { IndexError } {
  if bytes.len() != 156 || bytes[0] != 66 || bytes[1] != 82 || bytes[2] != 77 || bytes[3] != 49 { fail IndexError.Invalid }
  if !valid_padded(bytes[24..88]) || !valid_padded(bytes[88..152]) ||
   std.bytes.eq(bytes[24..88],bytes[88..152]) { fail IndexError.Invalid }
- let crc = 0u64
- for i in 0..4 { crc |= bytes[152+i].to_u64() << (8*i) }
- if blood_compression.crc32(bytes[0..152]).to_u64() != crc { fail IndexError.Invalid }
- let index_crc = 0u64
- for i in 0..4 { index_crc |= bytes[20+i].to_u64() << (8*i) }
+ let crc = std.bytes.load_u32_le(bytes,152)
+ if std.hash.crc32(bytes[0..152]) != crc { fail IndexError.Invalid }
+ let index_crc = std.bytes.load_u32_le(bytes,20)
  let recording_name = [0u8;64]
  let index_name = [0u8;64]
  for i in 0..64 { recording_name[i] = bytes[24+i]; index_name[i] = bytes[88+i] }
- Generation { identity: get64(bytes,4), recording_length: get64(bytes,12), index_crc, recording_name, index_name }
+ Generation { identity: std.bytes.load_u64_le(bytes,4), recording_length: std.bytes.load_u64_le(bytes,12), index_crc, recording_name, index_name }
 }
 pub fn Generation.open_index(generation: Generation, bytes: [u8]) -> Index fails { IndexError } {
- if bytes.len() < 4 || blood_compression.crc32(bytes[0..bytes.len()-4]).to_u64() != generation.index_crc { fail IndexError.Invalid }
+ if bytes.len() < 4 || std.hash.crc32(bytes[0..bytes.len()-4]) != generation.index_crc { fail IndexError.Invalid }
  Index.decode(bytes,generation.identity,generation.recording_length)?
 }

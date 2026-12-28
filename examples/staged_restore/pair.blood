@@ -1,0 +1,32 @@
+namespace staged_restore
+
+priv fn pair_demo(dir: i32) -> u8 needs { Linux, std.Unsafe, blood_compression_ext_recording.Native } {
+ let wire = [0u8;128]
+ let encoder = blood_compression_ext.Encoder.new()
+ let .Ok(p) = try encoder.step(b"capture bytes",mut wire,true) else { return 1 }
+ if !(p.status is .Done) { return 1 }
+ let fd = Linux.open(257,dir.to_i64(),c"generation-42.lz4",0x800c2,384).to_i32()
+ if fd < 0 { return 2 }
+ let ok = write_all(fd,wire[0..p.produced]) && Linux.sync(74,fd) == 0
+ let closed = Linux.close(3,fd) == 0
+ if !ok || !closed { return 3 }
+ let index = blood_compression_ext_index.Index.new(42)
+ if !index.append(p.produced,13) { return 4 }
+ let bytes = [0u8;280]
+ let .Ok(n) = try index.encode(mut bytes) else { return 5 }
+ let result = publish_pair(dir,b"generation-42.lz4",b"generation-42.bri",42,p.produced,bytes[0..n])
+ if result != 0 { return result }
+ let manifest = [0u8;156]
+ let current = Linux.open(257,dir.to_i64(),c"current.manifest",0xa0000,0).to_i32()
+ if current < 0 { return 11 }
+ let got = Linux.read(0,current,mut manifest,156)
+ let closed_current = Linux.close(3,current) == 0
+ if got != 156 || !closed_current { return 11 }
+ let .Ok(generation) = try blood_compression_ext_index.Generation.decode(manifest) else { return 11 }
+ if (try generation.open_index(bytes[0..n])).is_err() { return 11 }
+ if generation.identity != 42 || generation.recording_length != p.produced { return 11 }
+ if read_pair(dir,manifest,b"capture bytes") != 0 { return 12 }
+ // A swapped generation must fail before switching the manifest.
+ if publish_pair(dir,b"generation-42.lz4",b"generation-43.bri",43,p.produced,bytes[0..n]) == 0 { return 10 }
+ 0
+}

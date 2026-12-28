@@ -1,0 +1,106 @@
+namespace staged_restore
+
+// Publish an immutable recording and BRI1 index as one generation. The
+// recording must already exist under its unique generation name in dir.
+// Consumers resolve names from the manifest identity in the trusted directory.
+// Keep prior generations until readers have released them.
+pub fn publish_pair(dir: i32, recording_name: [u8], index_name: [u8],
+ identity: u64, recording_length: u64, index_bytes: [u8]) -> u8 needs { Linux, std.Unsafe, blood_compression_ext_recording.Native } {
+ publish_pair_at_fault(dir,recording_name,index_name,identity,recording_length,index_bytes,0)
+}
+// Private fault points model interruption at publication boundaries.
+// The caller inspects the active manifest before cleaning orphaned files.
+priv fn publish_pair_at_fault(dir: i32, recording_name: [u8], index_name: [u8],
+ identity: u64, recording_length: u64, index_bytes: [u8], fault: u8) -> u8 needs { Linux, std.Unsafe, blood_compression_ext_recording.Native } {
+ if !blood_compression_ext_index.valid_generation_name(recording_name) ||
+  !blood_compression_ext_index.valid_generation_name(index_name) || std.bytes.eq(recording_name,index_name) { return 1 }
+ let recording_path = [0u8;64]
+ let index_path = [0u8;64]
+ for i in 0..recording_name.len() { recording_path[i] = recording_name[i] }
+ for i in 0..index_name.len() { index_path[i] = index_name[i] }
+ let .Ok(index) = try blood_compression_ext_index.Index.decode(index_bytes,identity,recording_length) else { return 1 }
+ let recording = Linux.open_bytes(257,dir.to_i64(),recording_path,0xa0000,0).to_i32()
+ if recording < 0 { return 2 }
+ defer { let _ = Linux.close(3,recording) }
+ if recording_length > 0x7fffffffffffffffu64 || Linux.seek(8,recording,0,2) != recording_length.to_i64() { return 3 }
+ let scratch = [0u8;66000]
+ let staging = [0u8;65536]
+ for i in 0..index.count() {
+  let .Ok(entry) = try index.entry(i) else { return 3 }
+  if entry.decoded_length == 0 { return 3 }
+  let offset = entry.logical_offset
+  if (try blood_compression_ext_recording.seek_at(recording,recording_length,index,identity,offset,mut scratch,mut staging,66000,65536)).is_err() { return 3 }
+  let .Ok(desc) = try blood_compression_ext.inspect_frame(scratch[0..entry.compressed_length]) else { return 3 }
+  if !desc.content_checksum { return 3 }
+ }
+ if fault == 1 { return 21 }
+ if Linux.sync(74,recording) != 0 { return 4 }
+ if fault == 2 { return 22 }
+ let sidecar = Linux.open_bytes(257,dir.to_i64(),index_path,0x800c2,384).to_i32()
+ if sidecar < 0 { return 5 }
+ if fault == 3 { let _ = Linux.close(3,sidecar); return 23 }
+ if fault == 14 {
+  let _ = write_all(sidecar,index_bytes[0..index_bytes.len()/2])
+  let _ = Linux.close(3,sidecar)
+  return 34
+ }
+ let wrote = write_all(sidecar,index_bytes)
+ if fault == 4 { let _ = Linux.close(3,sidecar); return 24 }
+ let synced = wrote && Linux.sync(74,sidecar) == 0
+ if fault == 5 { let _ = Linux.close(3,sidecar); return 25 }
+ let closed = Linux.close(3,sidecar) == 0
+ // Incomplete immutable files are orphaned on failure. Never overwrite them.
+ if !synced || !closed { return 6 }
+ if fault == 6 { return 26 }
+ if Linux.sync(74,dir) != 0 { return 6 }
+ if fault == 7 { return 27 }
+ let check = Linux.open_bytes(257,dir.to_i64(),index_path,0xa0000,0).to_i32()
+ if check < 0 { return 6 }
+ let verified = [0u8;280]
+ let read = 0u64
+ while read < index_bytes.len() {
+  let n = Linux.read(0,check,mut verified[read..index_bytes.len()],index_bytes.len()-read)
+  if n == -4 { continue }
+  if n <= 0 { let _ = Linux.close(3,check); return 6 }
+  read += n.to_u64()
+ }
+ let extra = [0u8;1]
+ let eof = Linux.read(0,check,mut extra,1)
+ let check_closed = Linux.close(3,check) == 0
+ if eof != 0 || !check_closed || !std.bytes.eq(verified[0..read],index_bytes) { return 6 }
+ if fault == 8 { return 28 }
+ let manifest = [0u8;156]
+ manifest[0] = 66; manifest[1] = 82; manifest[2] = 77; manifest[3] = 49
+ std.bytes.store_u64_le_slice(mut manifest,4,identity)
+ std.bytes.store_u64_le_slice(mut manifest,12,recording_length)
+ std.bytes.store_u32_le_slice(mut manifest,20,std.hash.crc32(index_bytes[0..index_bytes.len()-4]))
+ let _ = std.slice.copy_bytes(mut manifest[24..88],recording_path)
+ let _ = std.slice.copy_bytes(mut manifest[88..152],index_path)
+ let crc = std.hash.crc32(manifest[0..152])
+ std.bytes.store_u32_le_slice(mut manifest,152,crc)
+ let fd = Linux.open(257,dir.to_i64(),c"current.tmp",0x800c2,384).to_i32()
+ if fd < 0 { return 7 }
+ if fault == 9 { let _ = Linux.close(3,fd); return 29 }
+ if fault == 15 {
+  let _ = write_all(fd,manifest[0..78])
+  let _ = Linux.close(3,fd)
+  return 35
+ }
+ let written = write_all(fd,manifest)
+ if fault == 10 { let _ = Linux.close(3,fd); return 30 }
+ let ok = written && Linux.sync(74,fd) == 0
+ if fault == 11 { let _ = Linux.close(3,fd); return 31 }
+ let done = Linux.close(3,fd) == 0
+ if !ok || !done {
+  let _ = Linux.unlink(263,dir.to_i64(),c"current.tmp",0)
+  return 8
+ }
+ if fault == 12 { return 32 }
+ if Linux.rename(316,dir,c"current.tmp",dir,c"current.manifest",0) != 0 {
+  let _ = Linux.unlink(263,dir.to_i64(),c"current.tmp",0)
+  return 8
+ }
+ if fault == 13 { return 9 }
+ if Linux.sync(74,dir) != 0 { return 9 }
+ 0
+}

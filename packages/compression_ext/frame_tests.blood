@@ -1,0 +1,23 @@
+namespace blood_compression_ext
+
+test "official LZ4 frames decode within the extension output budget" {
+    let source = [42u8;1000]
+    let wire = lz4.compress_frame_with_options(source,lz4.FrameOptions { block_size: .K64, content_checksum: true })
+    let out = [0u8;1000]
+    assert decode_frame(wire.view_of(),mut out,1000)? == source.len()
+    assert out == source
+    assert (try decode_frame(wire.view_of(),mut out,999)) is .Err(.Limit)
+}
+
+test "the official decoder reads a streamed frame" {
+    let encoder = Encoder.new()
+    let wire = [0u8;1024]
+    let source = [42u8;600]
+    let p = encoder.step(source,mut wire,true)?
+    assert p.status is .Done
+    let out = [0u8;600]
+    assert lz4.decompress_frame_slice(wire[0..p.produced],mut out)? == 600
+    assert out == source
+    wire[p.produced - 1] ^= 1
+    assert (try decode_frame(wire[0..p.produced],mut out,600)) is .Err(.Checksum)
+}

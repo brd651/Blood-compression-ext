@@ -2,15 +2,15 @@ namespace indexed_recording
 
 pub fn main() -> u8 {
  let recording = [0u8;256]
- let index = blood_recording_index.Index.new(42)
- let enc = blood_compression.Encoder.new()
- let first = enc.step(b"capture one",mut recording,true) catch { _ => return 1 }
+ let index = blood_compression_ext_index.Index.new(42)
+ let enc = blood_compression_ext.Encoder.new()
+ let .Ok(first) = try enc.step(b"capture one",mut recording,true) else { return 1 }
  if !(first.status is .Done) || !index.append(first.produced,11) { return 2 }
- let second_enc = blood_compression.Encoder.new()
- let second = second_enc.step(b"capture two",mut recording[first.produced..recording.len()],true) catch { _ => return 3 }
+ let second_enc = blood_compression_ext.Encoder.new()
+ let .Ok(second) = try second_enc.step(b"capture two",mut recording[first.produced..recording.len()],true) else { return 3 }
  if !(second.status is .Done) || !index.append(second.produced,11) { return 4 }
  let staging = [0u8;32]
- let n = blood_recording_index.seek_segment(recording[0..first.produced+second.produced],index,42,11,mut staging,32) catch { _ => return 5 }
+ let .Ok(n) = try blood_compression_ext_index.seek_segment(recording[0..first.produced+second.produced],index,42,11,mut staging,32) else { return 5 }
  if n != 11 || !std.bytes.eq(staging[0..n],b"capture two") { return 6 }
  if !((try index.find(43,0)) is .Err(.Identity)) { return 7 }
  0

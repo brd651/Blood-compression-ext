@@ -1,0 +1,6 @@
+Package {
+    name: "blood_compression_ext"
+    version: "2.0.0"
+    caps: []
+    deps: [Dep { name: "lz4", source: .Blood, caps: [] }]
+}

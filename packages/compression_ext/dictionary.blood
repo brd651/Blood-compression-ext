@@ -1,0 +1,71 @@
+namespace blood_compression_ext
+
+// Opt-in one-frame decoder for larger block classes and explicit dictionaries.
+// The caller owns scratch and must discard dst on any error, including a late
+// content checksum failure. No dictionary is selected by an implicit default.
+pub fn profile_scratch(block_bytes: u64) -> Option<u64> {
+ if block_bytes != 65536 && block_bytes != 262144 &&
+  block_bytes != 1048576 && block_bytes != 4194304 { return .None }
+ .Some(block_bytes+65535)
+}
+pub fn decode_profile_frame(src: [u8], mut dst: [u8], mut scratch: [u8],
+ limit: u64, dictionary_id: u32, dictionary: [u8]) -> u64 fails { StreamError } {
+ let desc = inspect_frame(src)?
+ if desc.dictionary && (dictionary_id != desc.dictionary_id || dictionary.len() > 65535) { fail StreamError.Unsupported }
+ if !desc.dictionary && dictionary.len() != 0 { fail StreamError.Unsupported }
+ if scratch.len() < desc.block_bytes+65535 { fail StreamError.Output }
+ let dict_len = if desc.dictionary { dictionary.len() } else { 0u64 }
+ let _ = std.slice.copy_bytes(mut scratch[0..dict_len],dictionary)
+ let history = dict_len
+ let p = desc.header_bytes
+ let written = 0u64
+ let hash = lz4.Xxh32.new(0)
+ loop {
+  if src.len()-p < 4 { fail StreamError.Incomplete }
+  let tag = std.bytes.load_u32_le(src,p)
+  p += 4
+  if tag == 0 { break }
+  let n = (tag & 0x7fffffffu32).to_u64()
+  if n > desc.block_bytes { fail StreamError.Malformed }
+  if n > src.len()-p { fail StreamError.Incomplete }
+  if desc.block_checksum {
+   if src.len()-p-n < 4 { fail StreamError.Incomplete }
+   if std.bytes.load_u32_le(src,p+n) != lz4.xxh32(src[p..p+n],0) { fail StreamError.Checksum }
+  }
+  if !desc.linked {
+   history = dict_len
+   let _ = std.slice.copy_bytes(mut scratch[0..dict_len],dictionary)
+  }
+  let count = 0u64
+  if (tag & 0x80000000u32) != 0 {
+   count = n
+   let _ = std.slice.copy_bytes(mut scratch[history..history+n],src[p..p+n])
+  } else {
+   let size = lz4.decompress_block_slice_at(src[p..p+n],mut scratch[0..history+desc.block_bytes],history) catch { _ => fail StreamError.Malformed }
+   count = size
+  }
+  if count > limit-written { fail StreamError.Limit }
+  if count > dst.len()-written { fail StreamError.Output }
+  hash.update(scratch[history..history+count])
+  let _ = std.slice.copy_bytes(mut dst[written..written+count],scratch[history..history+count])
+  written += count
+  p += n
+  if desc.block_checksum { p += 4 }
+  if desc.linked {
+   let keep = std.num.min(history+count,65535)
+   std.slice.copy_within(mut scratch,0,history+count-keep,keep)
+   history = keep
+  }
+ }
+ if desc.content_size {
+  let declared = std.bytes.load_u64_le(src,6)
+  if declared != written { fail StreamError.Malformed }
+ }
+ if desc.content_checksum {
+  if src.len()-p < 4 { fail StreamError.Incomplete }
+  if std.bytes.load_u32_le(src,p) != hash.finish() { fail StreamError.Checksum }
+  p += 4
+ }
+ if p != src.len() { fail StreamError.Malformed }
+ written
+}

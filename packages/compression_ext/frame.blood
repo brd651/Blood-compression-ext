@@ -1,0 +1,44 @@
+namespace blood_compression_ext
+
+pub enum StreamError { Incomplete, Output, Unsupported, Checksum, Malformed, Limit, Finished }
+pub enum Status { Input, Output, Done }
+pub struct Progress { pub consumed: u64, pub produced: u64, pub status: Status }
+pub struct DecodeLimits {
+ pub max_output_bytes: u64, pub max_input_bytes: u64,
+ pub max_frames: u64, pub max_work_units: u64
+}
+pub struct FrameDescriptor {
+ pub version: u8, pub size_code: u8, pub block_bytes: u64,
+ pub linked: bool, pub block_checksum: bool, pub content_checksum: bool,
+ pub content_size: bool, pub dictionary: bool, pub dictionary_id: u32,
+ pub header_bytes: u64, pub stream_supported: bool
+}
+// Inspect only the bounded header. No payload storage is allocated.
+pub fn inspect_frame(src: [u8]) -> FrameDescriptor fails { StreamError } {
+ if src.len() < 7 { fail StreamError.Incomplete }
+ if std.bytes.load_u32_le(src,0) != 0x184d2204u32 { fail StreamError.Malformed }
+ let flags = src[4]
+ let bd = src[5]
+ let version = (flags >> 6) & 3
+ let code = (bd >> 4) & 7
+ if version != 1 || (flags & 2) != 0 || (bd & 0x8f) != 0 || code < 4 || code > 7 { fail StreamError.Malformed }
+ let size = (flags & 8) != 0
+ let dict = (flags & 1) != 0
+ let at = 6u64 + (if size { 8u64 } else { 0u64 })
+ let end = at + (if dict { 4u64 } else { 0u64 })
+ if src.len() <= end { fail StreamError.Incomplete }
+ if src[end] != ((lz4.xxh32(src[4..end],0) >> 8) & 255).to_u8() { fail StreamError.Checksum }
+ let id = if dict { std.bytes.load_u32_le(src,at) } else { 0u32 }
+ let block = if code == 4 { 65536u64 } else if code == 5 { 262144u64 } else if code == 6 { 1048576u64 } else { 4194304u64 }
+ FrameDescriptor { version, size_code: code, block_bytes: block,
+ linked: (flags & 32) == 0, block_checksum: (flags & 16) != 0,
+ content_checksum: (flags & 4) != 0, content_size: size, dictionary: dict,
+ dictionary_id: id, header_bytes: end+1, stream_supported: code == 4 && !dict }
+}
+
+/// Maximum block size supported by the streaming interface.
+pub const STREAM_BLOCK: u64 = 65536
+pub fn frame_bound(size: u64) -> Option<u64> {
+ if size > 0x7e000000 { return .None }
+ .Some(15 + size + 4 * ((size + 65535) / 65536))
+}

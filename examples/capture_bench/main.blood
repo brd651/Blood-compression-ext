@@ -36,12 +36,12 @@ pub fn main() -> u8 {
   let start = std.perf.now_ns()
   for batch in 0..128 {
    fixture(mut input,(batch & 1) != 0)
-   let enc = blood_compression.Encoder.new()
-   let p = enc.step(input,mut wire,true) catch { _ => return 1 }
+   let enc = blood_compression_ext.Encoder.new()
+   let .Ok(p) = try enc.step(input,mut wire,true) else { return 1 }
    if !(p.status is .Done) || p.consumed != input.len() { return 2 }
-   let dec = blood_compression.Decoder.with_limits(blood_compression.DecodeLimits {
+   let dec = blood_compression_ext.Decoder.with_limits(blood_compression_ext.DecodeLimits {
     max_output_bytes: 65280, max_input_bytes: p.produced, max_frames: 1, max_work_units: 2 })
-   let q = dec.step(wire[0..p.produced],mut output,true) catch { _ => return 3 }
+   let .Ok(q) = try dec.step(wire[0..p.produced],mut output,true) else { return 3 }
    if !(q.status is .Done) || q.produced != input.len() || !std.bytes.eq(input,output) { return 4 }
    logical += input.len(); compressed += p.produced
   }
@@ -52,7 +52,7 @@ pub fn main() -> u8 {
   if Linux.usage(98,0,mut usage) != 0 { return 5 }
   let rss = 0u64
   for i in 0..8 { rss |= usage[32+i].to_u64() << (8*i) }
-  std.os.print("{\"logical_bytes\":${logical},\"wire_bytes\":${compressed},\"elapsed_ns\":${elapsed},\"peak_rss_kib\":${rss},\"explicit_heap_allocations_in_loop\":0}\n") catch { _ => return 6 }
+  if (try std.os.print("{\"logical_bytes\":${logical},\"wire_bytes\":${compressed},\"elapsed_ns\":${elapsed},\"peak_rss_kib\":${rss},\"explicit_heap_allocations_in_loop\":0}\n")).is_err() { return 6 }
  }
  0
 }

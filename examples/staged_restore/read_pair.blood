@@ -1,0 +1,54 @@
+namespace staged_restore
+
+// Resolve only the names carried by the validated manifest. Verify the
+// sidecar against its recorded checksum and generation before reading data.
+priv fn read_pair(dir: i32, manifest: [u8], expected: [u8]) -> u8 needs { Linux, std.Unsafe, blood_compression_ext_recording.Native } {
+ let .Ok(generation) = try blood_compression_ext_index.Generation.decode(manifest) else { return 1 }
+ let sidecar = Linux.open_bytes(257,dir.to_i64(),generation.index_name,0xa0000,0).to_i32()
+ if sidecar < 0 { return 2 }
+ let bytes = [0u8;280]
+ let extra = [0u8;1]
+ let n = 0u64
+ loop {
+  let got = if n == 280 { Linux.read(0,sidecar,mut extra,1) }
+   else { Linux.read(0,sidecar,mut bytes[n..280],280-n) }
+  if got == -4 { continue }
+  if got < 0 || (n == 280 && got != 0) { let _ = Linux.close(3,sidecar); return 3 }
+  if got == 0 { break }
+  n += got.to_u64()
+ }
+ let closed = Linux.close(3,sidecar) == 0
+ if !closed { return 3 }
+ let .Ok(index) = try generation.open_index(bytes[0..n]) else { return 4 }
+ let fd = Linux.open_bytes(257,dir.to_i64(),generation.recording_name,0xa0000,0).to_i32()
+ if fd < 0 { return 5 }
+ defer { let _ = Linux.close(3,fd) }
+ if generation.recording_length > 0x7fffffffffffffffu64 ||
+  Linux.seek(8,fd,0,2) != generation.recording_length.to_i64() { return 6 }
+ let scratch = [0u8;66000]
+ let staging = [0u8;65536]
+ if index.logical_length() > 0 {
+  let .Ok(size) = try blood_compression_ext_recording.seek_at(fd,generation.recording_length,index,generation.identity,0,mut scratch,mut staging,66000,65536) else { return 7 }
+  if !std.bytes.eq(staging[0..size],expected) { return 8 }
+ }
+ 0
+}
+priv fn read_manifest(dir: i32, mut bytes: [u8]) -> bool needs { Linux, std.Unsafe } {
+ let fd = Linux.open(257,dir.to_i64(),c"current.manifest",0xa0000,0).to_i32()
+ if fd < 0 { return false }
+ defer { let _ = Linux.close(3,fd) }
+ let n = 0u64
+ while n < 156 {
+  let got = Linux.read(0,fd,mut bytes[n..156],156-n)
+  if got == -4 { continue }
+  if got <= 0 { return false }
+  n += got.to_u64()
+ }
+ let extra = [0u8;1]
+ loop {
+  let got = Linux.read(0,fd,mut extra,1)
+  if got == -4 { continue }
+  return got == 0
+ }
+ false
+}

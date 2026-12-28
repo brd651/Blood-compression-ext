@@ -6,19 +6,19 @@ pub fn main() -> u8 {
   let input = [65u8;65536]
   let wire = [0u8;66000]
   let output = [0u8;65536]
-  let enc = blood_compression.Encoder.new()
-  let dec = blood_compression.Decoder.new(65536*64)
+  let enc = blood_compression_ext.Encoder.new()
+  let dec = blood_compression_ext.Decoder.new(65536*64)
   let start = std.perf.now_ns()
   let total = 0u64
   for i in 0u64..64 {
-   let p = enc.step(input,mut wire,i == 63) catch { _ => return 1 }
+   let .Ok(p) = try enc.step(input,mut wire,i == 63) else { return 1 }
    if p.consumed != input.len() { return 2 }
-   let q = dec.step(wire[0..p.produced],mut output,i == 63) catch { _ => return 3 }
+   let .Ok(q) = try dec.step(wire[0..p.produced],mut output,i == 63) else { return 3 }
    if q.produced != input.len() || !std.bytes.eq(input,output) { return 4 }
    total += p.produced
   }
   let elapsed = std.perf.now_ns()-start
-  std.os.print("{\"input_bytes\":4194304,\"wire_bytes\":${total},\"elapsed_ns\":${elapsed},\"working_buffers_fixed\":true}\n") catch { _ => return 5 }
+  if (try std.os.print("{\"input_bytes\":4194304,\"wire_bytes\":${total},\"elapsed_ns\":${elapsed},\"working_buffers_fixed\":true}\n")).is_err() { return 5 }
  }
  0
 }

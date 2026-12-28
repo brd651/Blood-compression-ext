@@ -1,0 +1,39 @@
+namespace staged_restore
+
+priv fn fault_demo(dir: i32, fault: u8) -> u8 needs { Linux, std.Unsafe, blood_compression_ext_recording.Native } {
+ let initial = pair_demo(dir)
+ if initial != 0 { return initial }
+ let old = [0u8;156]
+ if !read_manifest(dir,mut old) { return 13 }
+ let encoder = blood_compression_ext.Encoder.new()
+ let wire = [0u8;128]
+ let .Ok(p) = try encoder.step(b"new recording",mut wire,true) else { return 14 }
+ if !(p.status is .Done) { return 14 }
+ let fd = Linux.open(257,dir.to_i64(),c"generation-43.lz4",0x800c2,384).to_i32()
+ if fd < 0 { return 15 }
+ let ok = write_all(fd,wire[0..p.produced]) && Linux.sync(74,fd) == 0
+ let closed = Linux.close(3,fd) == 0
+ if !ok || !closed { return 15 }
+ let index = blood_compression_ext_index.Index.new(43)
+ if !index.append(p.produced,13) { return 16 }
+ let bytes = [0u8;280]
+ let .Ok(size) = try index.encode(mut bytes) else { return 16 }
+ let outcome = publish_pair_at_fault(dir,b"generation-43.lz4",b"generation-43.bri",43,p.produced,bytes[0..size],fault)
+ if fault == 13 {
+  if outcome != 9 { return 17 }
+ } else {
+  if outcome != 20+fault { return 17 }
+ }
+ let active = [0u8;156]
+ if !read_manifest(dir,mut active) { return 18 }
+ let .Ok(generation) = try blood_compression_ext_index.Generation.decode(active) else { return 18 }
+ if fault == 13 {
+  if generation.identity != 43 { return 19 }
+ } else {
+  if !std.bytes.eq(old,active) || generation.identity != 42 { return 19 }
+ }
+ // Both the discoverable pair and the prior generation remain readable.
+ let active_bytes = if fault == 13 { b"new recording" } else { b"capture bytes" }
+ if read_pair(dir,active,active_bytes) != 0 || read_pair(dir,old,b"capture bytes") != 0 { return 20 }
+ 0
+}

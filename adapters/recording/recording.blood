@@ -1,4 +1,4 @@
-namespace blood_recording_io
+namespace blood_compression_ext_recording
 pub extern service Native {
  fn read_at(n: i64, fd: i32, @ptr mut output: [u8], length: u64, offset: i64) -> i64 = "syscall"
 }
@@ -7,40 +7,40 @@ pub extern service Native {
 // Borrow the caller's descriptor and read exactly the indexed extent.
 // Scratch holds compressed bytes, staging holds decoded bytes. Neither is
 // published on failure. The caller must verify the descriptor's generation.
-pub fn seek_at(fd: i32, recording_length: u64, index: blood_recording_index.Index, identity: u64,
+pub fn seek_at(fd: i32, recording_length: u64, index: blood_compression_ext_index.Index, identity: u64,
  offset: u64, mut scratch: [u8], mut staging: [u8], compressed_limit: u64,
- decoded_limit: u64) -> u64 needs { Native } fails { blood_recording_index.IndexError } {
+ decoded_limit: u64) -> u64 needs { Native } fails { blood_compression_ext_index.IndexError } {
  seek_base(fd,recording_length,index,identity,offset,0,mut scratch,mut staging,compressed_limit,decoded_limit)?
 }
-priv fn seek_base(fd: i32, recording_length: u64, index: blood_recording_index.Index, identity: u64,
+priv fn seek_base(fd: i32, recording_length: u64, index: blood_compression_ext_index.Index, identity: u64,
  offset: u64, base: u64, mut scratch: [u8], mut staging: [u8], compressed_limit: u64,
- decoded_limit: u64) -> u64 needs { Native } fails { blood_recording_index.IndexError } {
+ decoded_limit: u64) -> u64 needs { Native } fails { blood_compression_ext_index.IndexError } {
  let entry = index.find(identity,offset)?
- if base > recording_length || entry.compressed_offset > recording_length-base { fail blood_recording_index.IndexError.Bounds }
+ if base > recording_length || entry.compressed_offset > recording_length-base { fail blood_compression_ext_index.IndexError.Bounds }
  let start = base+entry.compressed_offset
  let length = entry.compressed_length
  if fd < 0 || start > recording_length || length > recording_length-start ||
   length > compressed_limit || length > scratch.len() || entry.decoded_length > decoded_limit ||
   entry.decoded_length > staging.len() || start > 0x7fffffffffffffffu64 ||
-  length > 0x7fffffffffffffffu64-start { fail blood_recording_index.IndexError.Bounds }
+  length > 0x7fffffffffffffffu64-start { fail blood_compression_ext_index.IndexError.Bounds }
  let used = 0u64
  while used < length {
   let n = Native.read_at(17,fd,mut scratch[used..length],length-used,(start+used).to_i64())
   if n == -4 { continue }
-  if n <= 0 { fail blood_recording_index.IndexError.Invalid }
+  if n <= 0 { fail blood_compression_ext_index.IndexError.Invalid }
   used += n.to_u64()
  }
- let decoder = blood_compression.Decoder.single_frame(blood_compression.DecodeLimits {
+ let decoder = blood_compression_ext.Decoder.single_frame(blood_compression_ext.DecodeLimits {
   max_output_bytes: decoded_limit, max_input_bytes: length, max_frames: 1,
   max_work_units: 0xffffffffffffffffu64 })
- let p = decoder.step(scratch[0..length],mut staging,true) catch { _ => fail blood_recording_index.IndexError.Invalid }
- if !(p.status is .Done) || p.consumed != length || p.produced != entry.decoded_length { fail blood_recording_index.IndexError.Invalid }
+ let p = decoder.step(scratch[0..length],mut staging,true) catch { _ => fail blood_compression_ext_index.IndexError.Invalid }
+ if !(p.status is .Done) || p.consumed != length || p.produced != entry.decoded_length { fail blood_compression_ext_index.IndexError.Invalid }
  p.produced
 }
 
-pub fn seek_page_at(fd: i32, recording_length: u64, pages: blood_recording_index.Pages, identity: u64,
+pub fn seek_page_at(fd: i32, recording_length: u64, pages: blood_compression_ext_index.Pages, identity: u64,
  offset: u64, page_bytes: [u8], mut scratch: [u8], mut staging: [u8],
- compressed_limit: u64, decoded_limit: u64) -> u64 needs { Native } fails { blood_recording_index.IndexError } {
+ compressed_limit: u64, decoded_limit: u64) -> u64 needs { Native } fails { blood_compression_ext_index.IndexError } {
  let page = pages.find(identity,offset)?
  let index = pages.open_page(identity,page,page_bytes)?
  seek_base(fd,recording_length,index,identity,offset-page.logical_offset,page.compressed_offset,

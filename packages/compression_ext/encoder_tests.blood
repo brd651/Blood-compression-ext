@@ -1,0 +1,40 @@
+namespace blood_compression_ext
+
+test "streaming empty frame and bounded sizes" {
+ assert frame_bound(0) is .Some(15)
+ assert frame_bound(0xffffffffffffffff).is_none()
+ let enc = Encoder.new()
+ let wire = [0u8;32]
+ let p = enc.step([],mut wire,true)?
+ assert p.status is .Done && p.produced == 15
+ let dec = Decoder.new(0)
+ let out = [0u8;1]
+ let q = dec.step(wire[0..p.produced],mut out,true)?
+ assert q.status is .Done && q.produced == 0
+}
+
+test "incremental encoding and decoding with tiny buffers" {
+ let input = [65u8;257]
+ let enc = Encoder.new()
+ let wire = [0u8;300]
+ let written = 0u64
+ let read = 0u64
+ loop {
+  let stop = std.num.min(input.len(),read+7)
+  let p = enc.step(input[read..stop],mut wire[written..written+1],stop == input.len())?
+  read += p.consumed; written += p.produced
+  if p.status is .Done { break }
+  assert written < wire.len()
+ }
+ let dec = Decoder.new(257)
+ let out = [0u8;257]
+ let pos = 0u64
+ let count = 0u64
+ loop {
+  let stop = std.num.min(written,pos+1)
+  let p = dec.step(wire[pos..stop],mut out[count..std.num.min(count+3,257)],stop == written)?
+  pos += p.consumed; count += p.produced
+  if p.status is .Done { break }
+ }
+ assert count == 257 && std.bytes.eq(input,out)
+}

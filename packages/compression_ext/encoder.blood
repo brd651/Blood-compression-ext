@@ -1,0 +1,61 @@
+namespace blood_compression_ext
+
+/// Emit independent 64 KiB blocks with a content checksum. The first block initializes reusable LZ4 scratch.
+pub struct Encoder {
+ priv block: [u8;65536], priv packet: [u8;65817], priv scratch: lz4.CompressScratch,
+ priv used: u64, priv length: u64, priv sent: u64, priv phase: u32,
+ priv hash: lz4.Xxh32, priv ending: bool
+}
+pub fn Encoder.new() -> Encoder {
+ Encoder { block: [0;65536], packet: [0;65817], scratch: lz4.CompressScratch.new(),
+ used: 0, length: 0, sent: 0, phase: 0, hash: lz4.Xxh32.new(0), ending: false }
+}
+// Call until Done. finish must remain true after the final input is supplied.
+pub fn Encoder.step(mut e: Encoder, input: [u8], mut output: [u8], finish: bool) -> Progress
+ fails { StreamError } {
+ if e.phase == 4 {
+  if input.len() != 0 { fail StreamError.Finished }
+  return Progress { consumed: 0, produced: 0, status: .Done }
+ }
+ if e.ending && input.len() != 0 { fail StreamError.Finished }
+ let consumed = 0u64
+ let produced = 0u64
+ loop {
+  let capacity = output.len()
+  let drained = std.slice.copy_bytes(mut output[produced..capacity],e.packet[e.sent..e.length])
+  e.sent += drained
+  produced += drained
+  if e.sent < e.length { return Progress { consumed, produced, status: .Output } }
+  e.sent = 0; e.length = 0
+  if e.phase == 0 {
+   std.bytes.store_u32_le_slice(mut e.packet,0,0x184d2204u32)
+   e.packet[4] = 0x64; e.packet[5] = 0x40
+   e.packet[6] = ((lz4.xxh32(e.packet[4..6],0) >> 8) & 255).to_u8()
+   e.length = 7; e.phase = 1
+   continue
+  }
+  if e.phase == 3 { e.phase = 4; return Progress { consumed, produced, status: .Done } }
+  let count = std.slice.copy_bytes(mut e.block[e.used..STREAM_BLOCK],input[consumed..input.len()])
+  e.used += count
+  consumed += count
+  if finish && consumed == input.len() { e.ending = true }
+  if e.used == STREAM_BLOCK || (e.ending && e.used > 0) {
+   e.hash.update(e.block[0..e.used])
+   let n = lz4.compress_block_slice(e.block[0..e.used],mut e.packet[4..65817],mut e.scratch) catch { _ => fail StreamError.Output }
+   let compressed = n < e.used
+   let size = if compressed { n } else { e.used }
+   std.bytes.store_u32_le_slice(mut e.packet,0,if compressed { size.to_u32() } else { size.to_u32() | 0x80000000u32 })
+   if !compressed { let _ = std.slice.copy_bytes(mut e.packet[4..4+size],e.block[0..size]) }
+   e.length = 4+size; e.used = 0
+   continue
+  }
+  if e.ending {
+   std.bytes.store_u32_le_slice(mut e.packet,0,0)
+   std.bytes.store_u32_le_slice(mut e.packet,4,e.hash.finish())
+   e.length = 8; e.phase = 3
+   continue
+  }
+  return Progress { consumed, produced, status: .Input }
+ }
+ Progress { consumed, produced, status: .Input }
+}

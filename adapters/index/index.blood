@@ -1,4 +1,4 @@
-namespace blood_recording_index
+namespace blood_compression_ext_index
 
 // Bounded example sidecar. The owner must bind the index to the recording
 // identity and publish it only after the recording has completed successfully.
@@ -21,42 +21,33 @@ pub fn Index.entry(index: Index, position: u64) -> FrameEntry fails { IndexError
  if position >= index.count { fail IndexError.Bounds }
  index.entries[position]
 }
-priv fn put64(mut bytes: [u8], at: u64, n: u64) {
- for i in 0..8 { bytes[at+i] = ((n >> (8*i)) & 255).to_u8() }
-}
-priv fn get64(bytes: [u8], at: u64) -> u64 {
- let n = 0u64
- for i in 0..8 { n |= bytes[at+i].to_u64() << (8*i) }
- n
-}
 pub fn Index.encode(index: Index, mut output: [u8]) -> u64 fails { IndexError } {
  let size = index.encoded_size()
  if output.len() < size { fail IndexError.Bounds }
  output[0] = 66; output[1] = 82; output[2] = 73; output[3] = 49
- put64(mut output,4,index.identity)
- put64(mut output,12,index.count)
+ std.bytes.store_u64_le_slice(mut output,4,index.identity)
+ std.bytes.store_u64_le_slice(mut output,12,index.count)
  for i in 0..index.count {
-  put64(mut output,20+16*i,index.entries[i].compressed_length)
-  put64(mut output,28+16*i,index.entries[i].decoded_length)
+  std.bytes.store_u64_le_slice(mut output,20+16*i,index.entries[i].compressed_length)
+  std.bytes.store_u64_le_slice(mut output,28+16*i,index.entries[i].decoded_length)
  }
- let crc = blood_compression.crc32(output[0..size-4]).to_u64()
- for i in 0..4 { output[size-4+i] = ((crc >> (8*i)) & 255).to_u8() }
+ let crc = std.hash.crc32(output[0..size-4])
+ std.bytes.store_u32_le_slice(mut output,size-4,crc)
  size
 }
 pub fn Index.decode(bytes: [u8], identity: u64, recording_length: u64) -> Index fails { IndexError } {
  if bytes.len() < 24 { fail IndexError.Invalid }
  if bytes[0] != 66 || bytes[1] != 82 || bytes[2] != 73 || bytes[3] != 49 { fail IndexError.Invalid }
- let count = get64(bytes,12)
+ let count = std.bytes.load_u64_le(bytes,12)
  if count > 16 || bytes.len() != 24+16*count { fail IndexError.Invalid }
  let size = bytes.len()
- let crc = 0u64
- for i in 0..4 { crc |= bytes[size-4+i].to_u64() << (8*i) }
- if blood_compression.crc32(bytes[0..size-4]).to_u64() != crc { fail IndexError.Invalid }
- if get64(bytes,4) != identity { fail IndexError.Identity }
+ let crc = std.bytes.load_u32_le(bytes,size-4)
+ if std.hash.crc32(bytes[0..size-4]) != crc { fail IndexError.Invalid }
+ if std.bytes.load_u64_le(bytes,4) != identity { fail IndexError.Identity }
  let index = Index.new(identity)
  for i in 0..count {
-  let compressed = get64(bytes,20+16*i)
-  let decoded = get64(bytes,28+16*i)
+  let compressed = std.bytes.load_u64_le(bytes,20+16*i)
+  let decoded = std.bytes.load_u64_le(bytes,28+16*i)
   if !index.append(compressed,decoded) { fail IndexError.Invalid }
  }
  if index.compressed != recording_length { fail IndexError.Invalid }
@@ -101,7 +92,7 @@ pub fn seek_segment(recording: [u8], index: Index, identity: u64, offset: u64,
   fail IndexError.Bounds
  }
  let start = entry.compressed_offset
- let decoder = blood_compression.Decoder.single_frame(blood_compression.DecodeLimits {
+ let decoder = blood_compression_ext.Decoder.single_frame(blood_compression_ext.DecodeLimits {
   max_output_bytes: budget, max_input_bytes: entry.compressed_length, max_frames: 1,
   max_work_units: 0xffffffffffffffffu64 })
  let p = decoder.step(recording[start..start+entry.compressed_length],mut staging,true) catch { _ => fail IndexError.Invalid }
