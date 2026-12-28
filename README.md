@@ -1,4 +1,14 @@
-# Blood compression 1.2.0
+# Blood compression 1.3.0
+
+Handle empty raw blocks with checksums. Distinguish single-frame indexed
+reads from concatenated streams. Inspect LZ4 headers and select bounded
+scratch for larger blocks and explicit dictionaries. Add BRI2 page
+directories, positional reads and publication through a BRM1 manifest.
+
+Keep existing one-frame BRI1 entries. Reindex grouped entries before
+strict seeks. Existing streaming budgets still apply. Larger blocks and
+dictionaries require explicit opt-in. The Linux recording adapter
+borrows a descriptor and requires FFI permission.
 
 [Release changes](CHANGELOG.md) · [Verification and rollback](docs/release.md) · [Reporting issues](SECURITY.md)
 
@@ -20,7 +30,7 @@ A zero-sized output can require another call with available space.
 The encoder uses independent 64 KiB blocks with a content checksum.
 The decoder accepts independent and linked blocks up to 64 KiB, optional
 block and content checksums, optional content size, concatenated frames and
-skippable frames. Larger blocks and dictionary IDs are unsupported. The output
+skippable frames. For larger blocks and dictionary IDs use `decode_profile_frame`. The output
 budget covers every frame in the stream. Discard output from a frame if its
 checksum fails. Errors distinguish incomplete input, output space, unsupported
 features, checksum failure, malformed data, limits and use after completion.
@@ -116,6 +126,49 @@ counts source-level allocations only. Use an allocator profiler for compiler
 and runtime allocations and repeat with approved representative recordings
 before deployment.
 
+## Strict frames and profiles
+
+`Decoder.single_frame(limits)` stops at the first data-frame boundary and
+reports its exact consumed byte count. Skippable frames are rejected in this
+mode. The ordinary decoder continues to accept concatenated and skippable
+frames. `reset(limits)` clears counters and history and preserves the mode.
+Empty raw blocks are valid and still consume a work unit and any block checksum.
+
+`inspect_frame` validates the bounded header and returns the version, block
+size class, linkage, checksum flags, optional size and dictionary ID. The
+default streaming decoder accepts size code 4 without dictionaries.
+`decode_profile_frame` opts into codes 4 through 7 using caller-provided
+scratch sized by `profile_scratch`. A dictionary-bearing frame requires
+the matching explicit ID and dictionary bytes. Limit and discard output
+on any error, including a final checksum mismatch. The legacy convenience
+decoder retains its independent, dictionary-free profile.
+
+## Positional reads and publication
+
+The pure [index](adapters/index/) supports BRI1 and BRI2 page directories.
+BRI2 holds up to 16 BRI1 pages of up to 16 frames each. Validate the directory
+and selected page against the recording generation and lengths before seeking.
+Strict seeks require exactly one complete frame per entry. Rebuild older
+grouped indexes from the recording before using strict seeks.
+
+The optional [Linux I/O adapter](adapters/recording/) borrows a descriptor
+and reads only the selected extent with explicit compressed and decoded
+limits. The caller verifies that the descriptor belongs to the expected
+generation. Scratch and staging are provisional until the call succeeds.
+
+The staged restore example includes `publish_pair` and a `--pair-check`
+exercise. Create a uniquely named immutable recording in a trusted directory.
+Serialize publishers and prohibit other writers from changing generation files.
+The helper verifies indexed frames, syncs the recording and sidecar, then
+switches one synced generation manifest and syncs the directory. The
+manifest stores the exact validated basenames and binds the index checksum,
+identity and recording length. `Generation.decode` and `open_index`
+validate the manifest and sidecar before reading. The example requires
+content checksums on every published frame. Retain older
+generations until readers release them. Exit 9 signals an uncertain directory
+sync after publication. Orphaned files from interrupted publication may
+require cleanup after checking the active manifest.
+
 ```sh
 .work/compression_pipe --encode < recording.pcap > recording.lz4
 .work/compression_pipe --decode < recording.lz4 > restored.tmp
@@ -124,7 +177,7 @@ cmp recording.pcap restored.tmp
 
 ## Release checks
 
-Run `make qualify` to build and check the 1.2.0 artifacts. See the
+Run `make qualify` to build and check the 1.3.0 artifacts. See the
 [compatibility and validation notes](docs/validation.md) for migration,
 optional test dependencies and known limits. The
-[API snapshot](docs/api-1.2.txt) records the package grants and declarations.
+[API snapshot](docs/api-1.3.txt) records the package grants and declarations.

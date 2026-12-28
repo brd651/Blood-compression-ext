@@ -40,3 +40,17 @@ test "sidecar rejects overflow and short output" {
  let tiny = [0u8;8]
  assert (try index.encode(mut tiny)) is .Err(.Bounds)
 }
+test "strict index rejects grouped frames and trailing data" {
+ let pair = [4u8,34,77,24,96,64,130,1,0,0,128,65,0,0,0,0,4,34,77,24,96,64,130,1,0,0,128,66,0,0,0,0]
+ let index = blood_recording_index.Index.new(8)
+ assert index.append(pair.len(),2)
+ let out = [0u8;8]
+ assert blood_compression.decode_frame(pair,mut out,8)? == 2
+ assert (try blood_recording_index.seek_segment(pair,index,8,1,mut out,8)) is .Err(.Invalid)
+}
+test "generation names reject traversal and reserved names" {
+ assert blood_recording_index.valid_generation_name(b"generation-42.lz4")
+ assert !blood_recording_index.valid_generation_name(b"current.manifest")
+ assert !blood_recording_index.valid_generation_name(b"generation-../bad")
+ assert !blood_recording_index.valid_generation_name(b"generation-a/b")
+}

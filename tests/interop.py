@@ -49,6 +49,50 @@ def decode(data, capacity):
     finally:
         lib.LZ4F_freeDecompressionContext(ctx)
 
+class FrameInfo(C.Structure):
+    _fields_ = [("blockSizeID", C.c_int), ("blockMode", C.c_int),
+                ("contentChecksumFlag", C.c_int), ("frameType", C.c_int),
+                ("contentSize", C.c_ulonglong), ("dictID", C.c_uint),
+                ("blockChecksumFlag", C.c_int)]
+
+class Preferences(C.Structure):
+    _fields_ = [("frameInfo", FrameInfo), ("compressionLevel", C.c_int),
+                ("autoFlush", C.c_uint), ("favorDecSpeed", C.c_uint),
+                ("reserved", C.c_uint * 3)]
+
+def dictionary_frame(data, block_id, linked):
+    lib.LZ4F_createCompressionContext.argtypes = [C.POINTER(ptr), C.c_uint]
+    lib.LZ4F_createCompressionContext.restype = size
+    lib.LZ4F_freeCompressionContext.argtypes = [ptr]
+    lib.LZ4F_createCDict.argtypes = [ptr, size]
+    lib.LZ4F_createCDict.restype = ptr
+    lib.LZ4F_freeCDict.argtypes = [ptr]
+    lib.LZ4F_compressFrame_usingCDict.argtypes = [ptr, ptr, size, ptr, size, ptr, C.POINTER(Preferences)]
+    lib.LZ4F_compressFrame_usingCDict.restype = size
+    lib.LZ4F_compressFrameBound.argtypes = [size, C.POINTER(Preferences)]
+    prefs = Preferences()
+    prefs.frameInfo.blockSizeID = block_id
+    prefs.frameInfo.blockMode = 0 if linked else 1
+    prefs.frameInfo.contentChecksumFlag = 1
+    prefs.frameInfo.blockChecksumFlag = 1
+    prefs.frameInfo.dictID = 7
+    dictionary = C.create_string_buffer(b"abc")
+    src = C.create_string_buffer(data)
+    ctx = ptr()
+    checked(lib.LZ4F_createCompressionContext(C.byref(ctx), 100))
+    cdict = lib.LZ4F_createCDict(dictionary, 3)
+    if not cdict:
+        lib.LZ4F_freeCompressionContext(ctx)
+        raise ValueError("dictionary allocation failed")
+    try:
+        cap = checked(lib.LZ4F_compressFrameBound(len(data), C.byref(prefs)))
+        out = C.create_string_buffer(cap)
+        n = checked(lib.LZ4F_compressFrame_usingCDict(ctx, out, cap, src, len(data), cdict, C.byref(prefs)))
+        return out.raw[:n]
+    finally:
+        lib.LZ4F_freeCDict(cdict)
+        lib.LZ4F_freeCompressionContext(ctx)
+
 def main():
     # Build a disposable consumer with independently generated fixture bytes.
     payload = (b"Blood LZ4 interoperability 0123456789\n" * 80)
@@ -123,6 +167,18 @@ pub fn main() -> u8 {
                               stdout=subprocess.DEVNULL, timeout=30)
     if rejected.returncode != 4:
         raise AssertionError("expected a checksum error")
+    for block_id in range(4, 8):
+        for linked in (False, True):
+            plain = b"abcabcabc capture dictionary fixture " * 512
+            frame = dictionary_frame(plain, block_id, linked)
+            if run("--profile", frame) != plain:
+                raise AssertionError("dictionary profile mismatch")
+            damaged = bytearray(frame)
+            damaged[-1] ^= 1
+            rejected = subprocess.run([program, "--profile"], input=damaged,
+                                      stdout=subprocess.DEVNULL, timeout=30)
+            if rejected.returncode != 4:
+                raise AssertionError("expected profile checksum failure")
     print("PASS 7 binary pipe datasets and truncated frame rejection")
     print("PASS independent liblz4 -> Blood and Blood -> liblz4")
 

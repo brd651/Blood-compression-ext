@@ -1,5 +1,16 @@
 # Blood-compression compatibility and validation
 
+## 1.3.0
+
+Run `make interop` with liblz4 for independent and linked frame profiles,
+all four block size codes, explicit dictionaries and checksums. Native
+tests cover empty blocks, split streams, exact extents, reuse and pages
+beyond entry 16. `make restore-check` exercises publication, interruption
+and preservation of a previous generation in disposable directories.
+
+See the [1.3 API snapshot](api-1.3.txt), [migration notes](../CHANGELOG.md)
+and [release checks](release.md).
+
 ## 1.2.0
 
 Use `Decoder.with_limits` to bound input, output, frame count and work.
@@ -9,7 +20,7 @@ run `make pipe staged-restore`, then `python3 tests/saved.py example.pcap record
 It round-trips the original input, scales classic PCAP beyond scratch space,
 and verifies that checksum failure preserves the previous file.
 
-See [release checks](release.md) and the [current API snapshot](api-1.2.txt).
+See [release checks](release.md) and the [1.2 API snapshot](api-1.2.txt).
 
 ## Historical 1.0.0 baseline
 

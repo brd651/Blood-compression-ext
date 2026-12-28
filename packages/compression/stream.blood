@@ -7,6 +7,37 @@ pub struct DecodeLimits {
  pub max_output_bytes: u64, pub max_input_bytes: u64,
  pub max_frames: u64, pub max_work_units: u64
 }
+pub struct FrameDescriptor {
+ pub version: u8, pub size_code: u8, pub block_bytes: u64,
+ pub linked: bool, pub block_checksum: bool, pub content_checksum: bool,
+ pub content_size: bool, pub dictionary: bool, pub dictionary_id: u32,
+ pub header_bytes: u64, pub stream_supported: bool
+}
+// Inspect only the bounded header. No payload storage is allocated.
+pub fn inspect_frame(src: [u8]) -> FrameDescriptor fails { StreamError } {
+ if src.len() < 7 { fail StreamError.Incomplete }
+ if word(src,0) != 0x184d2204u32 { fail StreamError.Malformed }
+ let flags = src[4]
+ let bd = src[5]
+ let version = (flags >> 6) & 3
+ let code = (bd >> 4) & 7
+ if version != 1 || (flags & 2) != 0 || (bd & 0x8f) != 0 || code < 4 || code > 7 { fail StreamError.Malformed }
+ let size = (flags & 8) != 0
+ let dict = (flags & 1) != 0
+ let at = 6u64 + (if size { 8u64 } else { 0u64 })
+ let end = at + (if dict { 4u64 } else { 0u64 })
+ if src.len() <= end { fail StreamError.Incomplete }
+ if src[end] != ((xxhash32(src[4..end]) >> 8) & 255).to_u8() { fail StreamError.Checksum }
+ let id = 0u64
+ if dict {
+  for i in 0..4 { id |= src[at+i].to_u64() << (8*i) }
+ }
+ let block = if code == 4 { 65536u64 } else if code == 5 { 262144u64 } else if code == 6 { 1048576u64 } else { 4194304u64 }
+ FrameDescriptor { version, size_code: code, block_bytes: block,
+ linked: (flags & 32) == 0, block_checksum: (flags & 16) != 0,
+ content_checksum: (flags & 4) != 0, content_size: size, dictionary: dict,
+ dictionary_id: id.to_u32(), header_bytes: end+1, stream_supported: code == 4 && !dict }
+}
 
 /// Maximum block size supported by the streaming interface.
 pub const STREAM_BLOCK: u64 = 65536
@@ -150,14 +181,25 @@ pub struct Decoder {
  priv declared: Option<u64>, priv frame_total: u64, priv skip: u64,
  priv seen: bool, priv done: bool, priv input_total: u64,
  priv input_limit: u64, priv frames: u64, priv frame_limit: u64,
- priv work: u64, priv work_limit: u64
+ priv work: u64, priv work_limit: u64, priv first_frame: bool
 }
 pub fn Decoder.new(limit: u64) -> Decoder {
  Decoder { packet: [0;65536], window: [0;131072], have: 0, need: 4,
  phase: 0, sent: 0, end: 0, history: 0, total: 0, limit, flags: 0, tag: 0,
  hash: HashState {}, block_hash: HashState {}, declared: .None, frame_total: 0,
  skip: 0, seen: false, done: false, input_total: 0, input_limit: 0xffffffffffffffffu64,
- frames: 0, frame_limit: 0xffffffffffffffffu64, work: 0, work_limit: 0xffffffffffffffffu64 }
+ frames: 0, frame_limit: 0xffffffffffffffffu64, work: 0, work_limit: 0xffffffffffffffffu64, first_frame: false }
+}
+pub fn Decoder.single_frame(limits: DecodeLimits) -> Decoder {
+ let d = Decoder.with_limits(limits)
+ d.first_frame = true
+ d
+}
+// Reset all stream state, counters and history while preserving the chosen mode.
+pub fn Decoder.reset(mut d: Decoder, limits: DecodeLimits) {
+ let single = d.first_frame
+ d = Decoder.with_limits(limits)
+ d.first_frame = single
 }
 pub fn Decoder.with_limits(limits: DecodeLimits) -> Decoder {
  let d = Decoder.new(limits.max_output_bytes)
@@ -188,6 +230,10 @@ priv fn Decoder.advance(mut d: Decoder, input: [u8], mut output: [u8], finish: b
  let consumed = 0u64
  let produced = 0u64
  loop {
+  if d.phase == 0 && d.first_frame && d.seen {
+   d.done = true
+   return Progress { consumed, produced, status: .Done }
+  }
   if d.phase == 5 {
    while d.sent < d.end && produced < output.len() {
     output[produced] = d.window[d.sent]
@@ -228,6 +274,7 @@ priv fn Decoder.advance(mut d: Decoder, input: [u8], mut output: [u8], finish: b
    if d.frames == d.frame_limit || d.work == d.work_limit { fail StreamError.Limit }
    d.frames += 1; d.work += 1
    if (magic & 0xfffffff0u32) == 0x184d2a50u32 {
+    if d.first_frame { fail StreamError.Unsupported }
     d.phase = 7; d.have = 0; d.need = 4; continue
    }
    if magic != 0x184d2204u32 { fail StreamError.Malformed }
@@ -264,7 +311,7 @@ priv fn Decoder.advance(mut d: Decoder, input: [u8], mut output: [u8], finish: b
     continue
    }
    let size = (d.tag & 0x7fffffffu32).to_u64()
-   if size == 0 || size > STREAM_BLOCK { fail StreamError.Malformed }
+   if (size == 0 && (d.tag & 0x80000000u32) == 0) || size > STREAM_BLOCK { fail StreamError.Malformed }
    if d.work == d.work_limit { fail StreamError.Limit }
    d.work += 1
    d.phase = 3; d.have = 0; d.need = size; continue
@@ -313,4 +360,75 @@ pub fn decode_frame(src: [u8], mut dst: [u8], limit: u64) -> u64 fails { StreamE
  if p.status is .Output { fail StreamError.Output }
  if !(p.status is .Done) { fail StreamError.Incomplete }
  p.produced
+}
+
+// Opt-in one-frame decoder for larger block classes and explicit dictionaries.
+// The caller owns scratch and must discard dst on any error, including a late
+// content checksum failure. No dictionary is selected by an implicit default.
+pub fn profile_scratch(block_bytes: u64) -> Option<u64> {
+ if block_bytes != 65536 && block_bytes != 262144 &&
+  block_bytes != 1048576 && block_bytes != 4194304 { return .None }
+ .Some(block_bytes+65535)
+}
+pub fn decode_profile_frame(src: [u8], mut dst: [u8], mut scratch: [u8],
+ limit: u64, dictionary_id: u32, dictionary: [u8]) -> u64 fails { StreamError } {
+ let desc = inspect_frame(src)?
+ if desc.dictionary && (dictionary_id != desc.dictionary_id || dictionary.len() > 65535) { fail StreamError.Unsupported }
+ if !desc.dictionary && dictionary.len() != 0 { fail StreamError.Unsupported }
+ if scratch.len() < desc.block_bytes+65535 { fail StreamError.Output }
+ let dict_len = if desc.dictionary { dictionary.len() } else { 0u64 }
+ for i in 0..dict_len { scratch[i] = dictionary[i] }
+ let history = dict_len
+ let p = desc.header_bytes
+ let written = 0u64
+ let hash = HashState {}
+ loop {
+  if src.len()-p < 4 { fail StreamError.Incomplete }
+  let tag = word(src,p)
+  p += 4
+  if tag == 0 { break }
+  let n = (tag & 0x7fffffffu32).to_u64()
+  if n > desc.block_bytes { fail StreamError.Malformed }
+  if n > src.len()-p { fail StreamError.Incomplete }
+  if desc.block_checksum {
+   if src.len()-p-n < 4 { fail StreamError.Incomplete }
+   if word(src,p+n) != xxhash32(src[p..p+n]) { fail StreamError.Checksum }
+  }
+  if !desc.linked {
+   history = dict_len
+   for i in 0..dict_len { scratch[i] = dictionary[i] }
+  }
+  let count = 0u64
+  if (tag & 0x80000000u32) != 0 {
+   count = n
+   for i in 0..n { scratch[history+i] = src[p+i] }
+  } else {
+   let .Some(size) = decode_linked(src[p..p+n],mut scratch[0..history+desc.block_bytes],history) else { fail StreamError.Malformed }
+   count = size
+  }
+  if count > limit-written { fail StreamError.Limit }
+  if count > dst.len()-written { fail StreamError.Output }
+  hash_feed(mut hash,scratch[history..history+count])
+  for i in 0..count { dst[written+i] = scratch[history+i] }
+  written += count
+  p += n
+  if desc.block_checksum { p += 4 }
+  if desc.linked {
+   let keep = std.num.min(history+count,65535)
+   for i in 0..keep { scratch[i] = scratch[history+count-keep+i] }
+   history = keep
+  }
+ }
+ if desc.content_size {
+  let declared = 0u64
+  for i in 0..8 { declared |= src[6+i].to_u64() << (8*i) }
+  if declared != written { fail StreamError.Malformed }
+ }
+ if desc.content_checksum {
+  if src.len()-p < 4 { fail StreamError.Incomplete }
+  if word(src,p) != hash_end(hash) { fail StreamError.Checksum }
+  p += 4
+ }
+ if p != src.len() { fail StreamError.Malformed }
+ written
 }

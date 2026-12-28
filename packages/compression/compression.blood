@@ -245,7 +245,7 @@ pub fn frame_decompress(src: [u8], mut dst: [u8]) -> Option<u64> {
   p += 4
   if tag == 0 { break }
   let n = (tag & 0x7fffffffu32).to_u64()
-  if n == 0 || n > max_block || n > src.len()-p { return .None }
+  if (n == 0 && (tag & 0x80000000u32) == 0) || n > max_block || n > src.len()-p { return .None }
   let start = p
   if (tag & 0x80000000u32) != 0 {
    if n > dst.len()-out { return .None }

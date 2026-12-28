@@ -1,0 +1,23 @@
+namespace indexed_recording
+
+test "paged directory resolves beyond sixteen frames" {
+ let first = blood_recording_index.Index.new(42)
+ for i in 0..16 { assert first.append(10,20) }
+ let second = blood_recording_index.Index.new(42)
+ assert second.append(11,21)
+ let pages = blood_recording_index.Pages.new(42)
+ assert pages.append(first)
+ assert pages.append(second)
+ let directory = [0u8;408]
+ let n = pages.encode_directory(mut directory)?
+ let loaded = blood_recording_index.Pages.decode_directory(directory[0..n],42,171,320)?
+ let page = loaded.find(42,320)?
+ assert page.compressed_offset == 160 && page.logical_offset == 320
+ let bytes = [0u8;280]
+ let m = second.encode(mut bytes)?
+ let index = loaded.open_page(42,page,bytes[0..m])?
+ assert index.find(42,0)?.decoded_length == 21
+ assert (try loaded.find(43,320)) is .Err(.Identity)
+ directory[n-1] ^= 1
+ assert (try blood_recording_index.Pages.decode_directory(directory[0..n],42,171,304)) is .Err(.Invalid)
+}

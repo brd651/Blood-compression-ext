@@ -47,12 +47,32 @@ priv fn pump(decode: bool) -> u8 needs { Linux, std.Unsafe } {
  }
  8
 }
+// Bounded peer fixture entry point for the opt-in profile. Production
+// callers supply their own dictionary and ID through the library API.
+priv fn profile() -> u8 needs { Linux, std.Unsafe } {
+ let input = [0u8;65536]
+ let output = [0u8;65536]
+ let scratch = [0u8;4259839]
+ let used = 0u64
+ let extra = [0u8;1]
+ loop {
+  let n = if used == 65536 { Linux.read(0,mut extra,1) } else { Linux.read(0,mut input[used..65536],65536-used) }
+  if n < 0 && interrupted() { continue }
+  if n < 0 || (used == input.len() && n != 0) { return 3 }
+  if n == 0 { break }
+  used += n.to_u64()
+ }
+ let n = blood_compression.decode_profile_frame(input[0..used],mut output,mut scratch,65536,7,b"abc") catch { _ => return 4 }
+ if !emit(output[0..n]) { return 5 }
+ 0
+}
 pub fn main() -> u8 {
  provide { Linux, std.Unsafe, std.os.Libc, std.sys.Env.Snapshot } {
   let args = std.os.args()
   if args.len() != 1 { return 2 }
   if args[0] == "--encode" { return pump(false) }
   if args[0] == "--decode" { return pump(true) }
+  if args[0] == "--profile" { return profile() }
   2
  }
 }

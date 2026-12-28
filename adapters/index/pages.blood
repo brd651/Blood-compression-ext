@@ -1,0 +1,102 @@
+namespace blood_recording_index
+
+// BRI2 directory describes up to 16 independently checked BRI1 pages.
+// A page contains up to 16 frames. Read only the directory and selected page.
+@derive(Copy)
+pub struct Page {
+ pub logical_offset: u64, pub compressed_offset: u64, pub sidecar_offset: u64,
+ pub logical_length: u64, pub compressed_length: u64, pub sidecar_length: u64
+}
+pub struct Pages {
+ priv pages: [Page;16], priv count: u64, priv logical: u64,
+ priv compressed: u64, priv sidecar: u64, priv identity: u64
+}
+pub fn Pages.new(identity: u64) -> Pages {
+ Pages { pages: [Page { logical_offset: 0, compressed_offset: 0, sidecar_offset: 0,
+ logical_length: 0, compressed_length: 0, sidecar_length: 0 };16],
+ count: 0, logical: 0, compressed: 0, sidecar: 0, identity }
+}
+pub fn Pages.append(mut pages: Pages, page: Index) -> bool {
+ let max = 0xffffffffffffffffu64
+ let size = page.encoded_size()
+ if pages.count == 16 || page.identity != pages.identity || page.count == 0 ||
+  page.logical == 0 || page.compressed == 0 || page.logical > max-pages.logical ||
+  page.compressed > max-pages.compressed || size > max-pages.sidecar { return false }
+ pages.pages[pages.count] = Page { logical_offset: pages.logical, compressed_offset: pages.compressed,
+ sidecar_offset: pages.sidecar, logical_length: page.logical, compressed_length: page.compressed,
+ sidecar_length: size }
+ pages.count += 1
+ pages.logical += page.logical
+ pages.compressed += page.compressed
+ pages.sidecar += size
+ true
+}
+pub fn Pages.find(pages: Pages, identity: u64, offset: u64) -> Page fails { IndexError } {
+ if identity != pages.identity { fail IndexError.Identity }
+ if offset >= pages.logical { fail IndexError.Bounds }
+ for i in 0..pages.count {
+  let page = pages.pages[i]
+  if offset >= page.logical_offset && offset-page.logical_offset < page.logical_length { return page }
+ }
+ fail IndexError.Invalid
+}
+// Directory wire format BRI2, identity, page count, triples of logical,
+// compressed and sidecar lengths, then CRC-32. Pages follow the directory.
+pub fn Pages.encode_directory(pages: Pages, mut output: [u8]) -> u64 fails { IndexError } {
+ let size = 24+24*pages.count
+ if output.len() < size { fail IndexError.Bounds }
+ output[0] = 66; output[1] = 82; output[2] = 73; output[3] = 50
+ put64(mut output,4,pages.identity)
+ put64(mut output,12,pages.count)
+ for i in 0..pages.count {
+  let page = pages.pages[i]
+  put64(mut output,20+24*i,page.logical_length)
+  put64(mut output,28+24*i,page.compressed_length)
+  put64(mut output,36+24*i,page.sidecar_length)
+ }
+ let crc = blood_compression.crc32(output[0..size-4]).to_u64()
+ for i in 0..4 { output[size-4+i] = ((crc >> (8*i)) & 255).to_u8() }
+ size
+}
+pub fn Pages.decode_directory(bytes: [u8], identity: u64, recording_length: u64,
+ sidecar_length: u64) -> Pages fails { IndexError } {
+ if bytes.len() < 24 || bytes[0] != 66 || bytes[1] != 82 || bytes[2] != 73 || bytes[3] != 50 { fail IndexError.Invalid }
+ let count = get64(bytes,12)
+ if count > 16 || bytes.len() != 24+24*count { fail IndexError.Invalid }
+ let size = bytes.len()
+ let crc = 0u64
+ for i in 0..4 { crc |= bytes[size-4+i].to_u64() << (8*i) }
+ if blood_compression.crc32(bytes[0..size-4]).to_u64() != crc { fail IndexError.Invalid }
+ if get64(bytes,4) != identity { fail IndexError.Identity }
+ let pages = Pages.new(identity)
+ let max = 0xffffffffffffffffu64
+ for i in 0..count {
+  let logical = get64(bytes,20+24*i)
+  let compressed = get64(bytes,28+24*i)
+  let sidecar = get64(bytes,36+24*i)
+  if logical == 0 || compressed == 0 || sidecar < 40 || sidecar > 280 ||
+   (sidecar-24)%16 != 0 || logical > max-pages.logical ||
+   compressed > max-pages.compressed || sidecar > max-pages.sidecar { fail IndexError.Invalid }
+  pages.pages[i] = Page { logical_offset: pages.logical, compressed_offset: pages.compressed,
+   sidecar_offset: pages.sidecar, logical_length: logical, compressed_length: compressed, sidecar_length: sidecar }
+  pages.count += 1; pages.logical += logical; pages.compressed += compressed; pages.sidecar += sidecar
+ }
+ if pages.compressed != recording_length || pages.sidecar != sidecar_length { fail IndexError.Invalid }
+ pages
+}
+// The directory is stored first, followed by its BRI1 pages.
+pub fn Pages.open_page(pages: Pages, identity: u64, page: Page, bytes: [u8]) -> Index fails { IndexError } {
+ if identity != pages.identity { fail IndexError.Identity }
+ if bytes.len() != page.sidecar_length { fail IndexError.Invalid }
+ let found = false
+ for i in 0..pages.count {
+  let p = pages.pages[i]
+  if p.logical_offset == page.logical_offset && p.compressed_offset == page.compressed_offset &&
+   p.sidecar_offset == page.sidecar_offset && p.logical_length == page.logical_length &&
+   p.compressed_length == page.compressed_length && p.sidecar_length == page.sidecar_length { found = true }
+ }
+ if !found { fail IndexError.Invalid }
+ let index = Index.decode(bytes,identity,page.compressed_length)?
+ if index.logical != page.logical_length { fail IndexError.Invalid }
+ index
+}

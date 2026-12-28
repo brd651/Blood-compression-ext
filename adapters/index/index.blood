@@ -15,6 +15,12 @@ pub enum IndexError { Bounds, Identity, Capacity, Invalid }
 // Wire format BRI1, identity u64, count u64, then pairs of compressed
 // and decoded lengths u64, followed by a CRC-32 over all preceding bytes.
 pub fn Index.encoded_size(index: Index) -> u64 { 24 + 16*index.count }
+pub fn Index.logical_length(index: Index) -> u64 { index.logical }
+pub fn Index.count(index: Index) -> u64 { index.count }
+pub fn Index.entry(index: Index, position: u64) -> FrameEntry fails { IndexError } {
+ if position >= index.count { fail IndexError.Bounds }
+ index.entries[position]
+}
 priv fn put64(mut bytes: [u8], at: u64, n: u64) {
  for i in 0..8 { bytes[at+i] = ((n >> (8*i)) & 255).to_u8() }
 }
@@ -95,7 +101,12 @@ pub fn seek_segment(recording: [u8], index: Index, identity: u64, offset: u64,
   fail IndexError.Bounds
  }
  let start = entry.compressed_offset
- let n = blood_compression.decode_frame(recording[start..start+entry.compressed_length],mut staging,budget) catch { _ => fail IndexError.Invalid }
+ let decoder = blood_compression.Decoder.single_frame(blood_compression.DecodeLimits {
+  max_output_bytes: budget, max_input_bytes: entry.compressed_length, max_frames: 1,
+  max_work_units: 0xffffffffffffffffu64 })
+ let p = decoder.step(recording[start..start+entry.compressed_length],mut staging,true) catch { _ => fail IndexError.Invalid }
+ if !(p.status is .Done) || p.consumed != entry.compressed_length { fail IndexError.Invalid }
+ let n = p.produced
  if n != entry.decoded_length { fail IndexError.Invalid }
  n
 }

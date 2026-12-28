@@ -180,3 +180,79 @@ test "empty skippable frames consume frame and work budgets" {
   max_input_bytes: 16, max_frames: 1, max_work_units: 10 })
  assert (try dec.step(wire,mut out,true)) is .Err(.Limit)
 }
+
+test "empty raw blocks preserve history and consume their checksum" {
+ for checks in 0..4 {
+  let wire = [0u8;64]
+  write_word(mut wire,0,0x184d2204u32)
+  wire[4] = 0x40 | (if (checks & 1) != 0 { 16u8 } else { 0u8 }) | (if (checks & 2) != 0 { 4u8 } else { 0u8 })
+  wire[5] = 0x40
+  wire[6] = ((xxhash32(wire[4..6]) >> 8) & 255).to_u8()
+  write_word(mut wire,7,0x80000000u32)
+  let p = 11u64
+  if (checks & 1) != 0 { write_word(mut wire,p,xxhash32([])); p += 4 }
+  write_word(mut wire,p,0x80000001u32); p += 4
+  wire[p] = 65; p += 1
+  if (checks & 1) != 0 { write_word(mut wire,p,xxhash32([65u8])); p += 4 }
+  write_word(mut wire,p,0); p += 4
+  if (checks & 2) != 0 { write_word(mut wire,p,xxhash32([65u8])); p += 4 }
+  for split in 0..p {
+   let d = Decoder.new(1)
+   let out = [0u8;1]
+   let first = d.step(wire[0..split],mut out,false)?
+   let next = d.step(wire[split..p],mut out[first.produced..1],true)?
+   assert next.status is .Done && first.produced+next.produced == 1 && out[0] == 65
+  }
+ }
+}
+test "single frame stops exactly at boundary and reset clears state" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abc",mut wire,true)?
+ for i in 0..p.produced { wire[p.produced+i] = wire[i] }
+ let limits = DecodeLimits { max_output_bytes: 3, max_input_bytes: 128, max_frames: 1, max_work_units: 2 }
+ let d = Decoder.single_frame(limits)
+ let out = [0u8;3]
+ let q = d.step(wire[0..2*p.produced],mut out,true)?
+ assert q.status is .Done && q.consumed == p.produced && q.produced == 3
+ d.reset(limits)
+ let r = d.step(wire[0..p.produced],mut out,true)?
+ assert r.status is .Done && r.produced == 3
+}
+test "descriptor classes and explicit dictionary profile" {
+ let wire = [0u8;32]
+ write_word(mut wire,0,0x184d2204u32)
+ wire[4] = 0x61
+ for code in 4..8 {
+  wire[5] = (code*16).to_u8()
+  write_word(mut wire,6,7)
+  wire[10] = ((xxhash32(wire[4..10]) >> 8) & 255).to_u8()
+  let desc = inspect_frame(wire[0..11])?
+  assert desc.size_code == code.to_u8() && desc.dictionary && desc.dictionary_id == 7
+  assert !desc.stream_supported && desc.header_bytes == 11
+ }
+ wire[5] = 0x50
+ wire[10] = ((xxhash32(wire[4..10]) >> 8) & 255).to_u8()
+ write_word(mut wire,11,9)
+ wire[15] = 0; wire[16] = 3; wire[17] = 0; wire[18] = 0x50
+ for i in 0..5 { wire[19+i] = b"12345"[i] }
+ write_word(mut wire,24,0)
+ let scratch = [0u8;327679]
+ let out = [0u8;9]
+ assert (try decode_profile_frame(wire[0..28],mut out,mut scratch,9,8,b"abc")) is .Err(.Unsupported)
+ assert decode_profile_frame(wire[0..28],mut out,mut scratch,9,7,b"abc")? == 9
+ assert std.bytes.eq(out,b"abca12345")
+ wire[5] = 0x51
+ assert (try inspect_frame(wire[0..11])) is .Err(.Malformed)
+}
+test "profile rejects short headers scratch and damaged checksums" {
+ let enc = Encoder.new()
+ let wire = [0u8;128]
+ let p = enc.step(b"abc",mut wire,true)?
+ let out = [0u8;3]
+ let scratch = [0u8;32]
+ assert (try inspect_frame(wire[0..6])) is .Err(.Incomplete)
+ assert (try decode_profile_frame(wire[0..p.produced],mut out,mut scratch,3,0,[])) is .Err(.Output)
+ wire[6] ^= 1
+ assert (try inspect_frame(wire[0..p.produced])) is .Err(.Checksum)
+}
