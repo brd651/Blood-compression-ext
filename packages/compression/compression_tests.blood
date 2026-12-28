@@ -1,0 +1,44 @@
+namespace blood_compression
+
+test "LZ4 literal and overlapping match interoperability" {
+    let output = [0u8; 32]
+    // Four literals, distance 4, match length 4, then five literals.
+    let block = [0x40u8, 65, 66, 67, 68, 4, 0, 0x50, 69, 70, 71, 72, 73]
+    let .Some(n) = lz4_decompress(block, mut output) else { assert false; return }
+    assert n == 13
+    assert output[0..13] == [65u8,66,67,68,65,66,67,68,69,70,71,72,73]
+}
+
+test "LZ4 malformed blocks and output bounds" {
+    let dst = [0u8; 8]
+    assert (lz4_decompress([0u8, 0, 0], mut dst)).is_none()
+    assert (lz4_decompress([0xf0u8, 255], mut dst)).is_none()
+    assert (lz4_decompress([0x20u8, 1], mut dst)).is_none()
+    assert (lz4_decompress([0x1fu8, 1, 1, 0, 255, 0], mut dst)).is_none()
+    assert (lz4_compress([1u8,2,3], mut dst[0..2])).is_none()
+}
+
+test "CRC32 standard vector and compression round trip" {
+    assert crc32(b"123456789") == 0xcbf43926u32
+    let input = [42u8; 1024]
+    let encoded = [0u8; 1040]
+    let output = [0u8; 1024]
+    let .Some(n) = lz4_compress(input, mut encoded) else { assert false; return }
+    assert n > 0 && n < input.len()
+    let .Some(count) = lz4_decompress(encoded[0..n], mut output) else { assert false; return }
+    assert count == input.len()
+    assert output == input
+}
+
+test "LZ4 frame checksums and bounded decode" {
+ assert xxhash32([]) == 0x02cc5d05u32
+ let src = [42u8; 1000]
+ let frame = [0u8; 1100]
+ let scratch = [0u8; 65809]
+ let dst = [0u8; 1000]
+ let .Some(n) = frame_compress(src,mut frame,mut scratch) else { assert false; return }
+ let .Some(size) = frame_decompress(frame[0..n],mut dst) else { assert false; return }
+ assert size == 1000 && dst == src
+ frame[n-1] ^= 1
+ assert frame_decompress(frame[0..n],mut dst).is_none()
+}

@@ -1,0 +1,5 @@
+Package {
+ version: "0.1.0"
+ name: "compression_demo", entry: "compression_demo.main", caps: [], ffi: Ffi {}
+ deps: [Dep { name: "blood_compression", source: .Path { path: "../../packages/compression" } }]
+}

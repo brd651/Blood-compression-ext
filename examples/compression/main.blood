@@ -1,0 +1,12 @@
+namespace compression_demo
+pub fn main() -> u8 {
+    let source = [65u8; 256]
+    let encoded = [0u8; 300]
+    let decoded = [0u8; 256]
+    let .Some(n) = blood_compression.lz4_compress(source, mut encoded) else { return 1 }
+    if n >= source.len() { return 2 }
+    let .Some(size) = blood_compression.lz4_decompress(encoded[0..n], mut decoded) else { return 3 }
+    if size != source.len() || decoded != source { return 4 }
+    if blood_compression.crc32(source) != blood_compression.crc32(decoded) { return 5 }
+    0
+}
